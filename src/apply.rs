@@ -321,6 +321,8 @@ fn print_apply_preview(
         }
     });
 
+    crate::github::security::preview_line(&target.client, &target.owner, &target.repo_name);
+
     Ok((ctx, flow))
 }
 
@@ -656,6 +658,7 @@ fn apply_confirmed(
     println!("  Applying changes...");
     apply_labels_step(target)?;
     apply_branch_protection_step(target)?;
+    crate::github::security::ensure_all(&target.client, &target.owner, &target.repo_name, false)?;
     apply_develop_branch_step(target, ctx, flow)?;
     apply_topics_step(target)?;
     apply_team_access_step(target, selected_teams)?;

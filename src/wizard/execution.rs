@@ -1,6 +1,8 @@
 use anyhow::Result;
 
-use crate::github::{branches, client::GithubClient, contents, labels, repo, secrets, teams};
+use crate::github::{
+    branches, client::GithubClient, contents, labels, repo, secrets, security, teams,
+};
 use crate::templates;
 
 use super::{
@@ -270,6 +272,24 @@ fn protect_branch(
     }
 }
 
+/// Step 5b — security features (vulnerability alerts, security fixes,
+/// secret scanning + push protection, code scanning).
+fn apply_wizard_security_step(
+    progress: &mut StepCounter,
+    client: &GithubClient,
+    c: &WizardConfig,
+    dry_run: bool,
+) -> Result<()> {
+    let (n, total) = progress.advance();
+    if dry_run {
+        println!("  [{n}/{total}] [dry-run] security");
+        return Ok(());
+    }
+    println!("  [{n}/{total}] security...");
+    security::ensure_all(client, &c.owner, &c.name, false)?;
+    Ok(())
+}
+
 /// Step 6 — labels.
 fn sync_wizard_labels_step(
     progress: &mut StepCounter,
@@ -424,6 +444,9 @@ pub(super) fn execute(
 
     // 5. Branch protection (default branch, then develop when requested)
     apply_wizard_protections_step(&mut progress, client, c, &init_files)?;
+
+    // 5b. Security features
+    apply_wizard_security_step(&mut progress, client, c, dry_run)?;
 
     // 6. Labels
     sync_wizard_labels_step(&mut progress, client, c)?;

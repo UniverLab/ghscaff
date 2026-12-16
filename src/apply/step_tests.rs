@@ -749,14 +749,33 @@ fn full_apply_handler(method: &str, path: &str) -> (u16, String) {
     } else if method == "GET" && path == "/repos/owner/repo" {
         (
             200,
-            r#"{"full_name":"owner/repo","html_url":"https://github.com/owner/repo","default_branch":"main","topics":[]}"#.to_string(),
+            r#"{"full_name":"owner/repo","html_url":"https://github.com/owner/repo","default_branch":"main","private":false,"topics":[]}"#.to_string(),
         )
-    } else if method == "PUT" && path.contains("/topics") {
-        (200, r#"{"names":["github","scaffold"]}"#.to_string())
+    } else if method == "GET" && path.ends_with("/languages") {
+        (200, r#"{"Rust":10}"#.to_string())
+    } else if method == "GET"
+        && (path.ends_with("/vulnerability-alerts")
+            || path.ends_with("/automated-security-fixes")
+            || path.ends_with("/code-scanning/default-setup"))
+    {
+        not_found()
+    } else if method == "GET" && path.contains("/git/ref/heads/main") {
+        (
+            200,
+            r#"{"ref":"refs/heads/main","object":{"sha":"abc123"}}"#.to_string(),
+        )
     } else if method == "PUT" && path.contains("/branches/main/protection") {
         (200, "{}".to_string())
-    } else if method == "PUT" && path.contains("/teams/") {
+    } else if method == "PUT"
+        && (path.contains("/teams/") || path.ends_with("/vulnerability-alerts"))
+    {
         (204, String::new())
+    } else if method == "PUT" && path.ends_with("/automated-security-fixes") {
+        (200, "{}".to_string())
+    } else if method == "PUT" && path.contains("/topics") {
+        (200, r#"{"names":["github","scaffold"]}"#.to_string())
+    } else if method == "PATCH" {
+        (200, "{}".to_string())
     } else {
         not_found()
     }

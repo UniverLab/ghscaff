@@ -32,6 +32,27 @@ ghscaff apply
 - ✅ `develop` branch — created if absent, **gitflow only**. Under
   trunk-based flow (the default) no `develop` branch is created, and an
   existing one is left untouched.
+- ✅ Security — vulnerability alerts, automated security fixes, secret
+  scanning (+ push protection) and CodeQL default setup, each enabled
+  only when it is off (see [Security](#security)).
+
+## Security
+
+After branch protection, apply enables four security features — each
+only when it is currently off:
+
+- **Vulnerability alerts** and **automated security fixes** — always apply.
+- **Secret scanning** and **push protection** — only on public
+  repositories (skipped with `ℹ <feature> skipped (private repository)`).
+- **Code scanning (CodeQL default setup)** — only when the repository has
+  at least one supported language (`C`, `C++`, `C#`, `Go`, `Java`,
+  `Kotlin`, `JavaScript`, `TypeScript`, `Python`, `Ruby`, `Swift`, `Rust`;
+  otherwise skipped with `ℹ code scanning skipped (no supported language)`).
+
+A refused enable never stops the run: a `403` or `422` prints
+`⚠ <feature> skipped (<status>)` and the step continues. With
+`--dry-run` nothing is enabled; the preview lists the features that
+would be enabled instead.
 
 ## Branch flow
 
@@ -50,6 +71,12 @@ To verify that your required status checks can be satisfied, run:
 ```bash
 ghscaff doctor owner/repo
 ```
+
+`doctor` also prints a **Repository hygiene** section listing every
+applicable security feature that is off
+(`⚠ <feature> is off (ghscaff apply enables it)`). Hygiene findings
+never change the exit code: `doctor` still exits non-zero only when a
+required status check can never be satisfied.
 
 ## Previewing
 

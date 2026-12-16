@@ -20,6 +20,8 @@ pub struct Repo {
     pub html_url: String,
     pub default_branch: String,
     pub topics: Option<Vec<String>>,
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Serialize)]

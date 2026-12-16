@@ -664,6 +664,24 @@ fn execute_runs_end_to_end_against_mock() {
             (200, ref_json())
         } else if method == "PUT" && path.contains("/protection") {
             (200, "{}".to_string())
+        } else if method == "GET" && path == "/repos/owner/repo" {
+            (200, repo_json())
+        } else if method == "GET" && path.ends_with("/languages") {
+            (200, r#"{"Rust":10}"#.to_string())
+        } else if method == "GET"
+            && (path.ends_with("/vulnerability-alerts")
+                || path.ends_with("/automated-security-fixes")
+                || path.ends_with("/code-scanning/default-setup"))
+        {
+            not_found()
+        } else if method == "PUT"
+            && (path.contains("/teams/") || path.ends_with("/vulnerability-alerts"))
+        {
+            (204, String::new())
+        } else if (method == "PUT" && path.ends_with("/automated-security-fixes"))
+            || method == "PATCH"
+        {
+            (200, "{}".to_string())
         } else {
             not_found()
         }

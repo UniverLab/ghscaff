@@ -32,6 +32,11 @@ Ghscaff then performs the full setup automatically:
   to `main` (and `develop` under gitflow only), with required status checks
   automatically derived from the CI workflow. Under trunk-based flow no
   `develop` branch is created or protected.
+- Enables the [security features](apply-mode.md#security) — vulnerability
+  alerts, automated security fixes, secret scanning (+ push protection on
+  public repositories) and CodeQL default setup (when the repository has
+  a supported language). Each is enabled only when it is off; a `403`
+  or `422` prints `⚠ <feature> skipped (<status>)` and setup continues.
 - Adds the selected teams with their assigned permissions.
 - Enforces the [standard label set](templates-and-conventions.md#standard-labels)
   — creates missing, updates changed, removes non-standard.

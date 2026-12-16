@@ -631,6 +631,7 @@ fn count_steps(c: &WizardConfig, secrets: &[templates::SecretSpec]) -> usize {
         n += 1; // protect develop
     }
     n += 1; // protect main
+    n += 1; // security features
     if c.create_labels {
         n += 1;
     }
@@ -745,9 +746,10 @@ mod tests {
         // 6: labels
         // 7: topics
         // 8-9: 2 teams
-        // Total: 9 (no secrets)
+        // +1: security features
+        // Total: 10 (no secrets)
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 9);
+        assert_eq!(steps, 10);
     }
 
     #[test]
@@ -770,9 +772,9 @@ mod tests {
         // 1: create repo
         // 2: init commit
         // 3: protect main
-        // Total: 3 (no develop, no labels, no topics, no teams, no secrets)
+        // Total: 4 (no develop, no labels, no topics, no teams, no secrets)
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 4);
     }
 
     #[test]
@@ -819,9 +821,10 @@ mod tests {
         // 7: topics
         // 8: 1 team
         // 9-10: 2 secrets
-        // Total: 10
+        // +1: security features
+        // Total: 11
         let steps = count_steps(&config, &secret_specs);
-        assert_eq!(steps, 10);
+        assert_eq!(steps, 11);
     }
 
     #[test]
@@ -868,8 +871,9 @@ mod tests {
         };
         // 1: create repo
         // 3: protect main
+        // +1: security features
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 2);
+        assert_eq!(steps, 3);
     }
 
     #[test]
@@ -892,8 +896,9 @@ mod tests {
         // 3: create develop
         // 4: protect develop
         // 5: protect main
+        // +1: security features
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 4);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -913,7 +918,7 @@ mod tests {
             team_access: vec![],
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 4);
     }
 
     #[test]
@@ -933,7 +938,7 @@ mod tests {
             team_access: vec![],
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 4);
     }
 
     #[test]
@@ -958,7 +963,7 @@ mod tests {
             required: true,
         }];
         let steps = count_steps(&config, &secrets);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 4);
     }
 
     #[test]
@@ -983,7 +988,7 @@ mod tests {
                 .collect(),
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 7);
+        assert_eq!(steps, 8);
     }
 
     #[test]
@@ -1010,7 +1015,7 @@ mod tests {
             })
             .collect();
         let steps = count_steps(&config, &secrets);
-        assert_eq!(steps, 5);
+        assert_eq!(steps, 6);
     }
 
     #[test]
@@ -1105,8 +1110,8 @@ mod tests {
             team_access: vec![],
         };
         let steps = count_steps(&config, &[]);
-        // create repo + create develop + protect develop + protect main = 4
-        assert_eq!(steps, 4);
+        // create repo + create develop + protect develop + protect main + security = 5
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -1131,8 +1136,8 @@ mod tests {
             required: true,
         }];
         let steps = count_steps(&config, &secrets);
-        // create repo + protect main + labels + topics + secret = 5
-        assert_eq!(steps, 5);
+        // create repo + protect main + security + labels + topics + secret = 6
+        assert_eq!(steps, 6);
     }
 
     #[test]
@@ -1170,8 +1175,8 @@ mod tests {
         ];
         let steps = count_steps(&config, &secrets);
         // create repo + init commit + create develop + protect develop + protect main
-        // + labels + topics + 3 teams + 2 secrets = 12
-        assert_eq!(steps, 12);
+        // + security + labels + topics + 3 teams + 2 secrets = 13
+        assert_eq!(steps, 13);
     }
 
     #[test]
@@ -1192,10 +1197,10 @@ mod tests {
         };
         let mut gitflow = base();
         gitflow.flow = Flow::Gitflow;
-        // create repo + create develop + protect develop + protect main = 4;
-        // trunk drops the two develop steps, leaving 2.
-        assert_eq!(count_steps(&gitflow, &[]), 4);
-        assert_eq!(count_steps(&base(), &[]), 2);
+        // create repo + create develop + protect develop + protect main + security = 5;
+        // trunk drops the two develop steps, leaving 3.
+        assert_eq!(count_steps(&gitflow, &[]), 5);
+        assert_eq!(count_steps(&base(), &[]), 3);
     }
 
     #[test]

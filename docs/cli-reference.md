@@ -19,7 +19,7 @@ Running `ghscaff` with no command starts the creation wizard (same as
 |---|---|
 | `ghscaff` / `ghscaff new` | Create a new GitHub repository with the wizard |
 | `ghscaff apply [owner/repo]` | Configure an existing repository (auto-detected from git remote if omitted) |
-| `ghscaff doctor [owner/repo]` | Verify that required status checks can be satisfied (auto-detected from git remote if omitted) |
+| `ghscaff doctor [owner/repo]` | Verify that required status checks can be satisfied (auto-detected from git remote if omitted), then report repository hygiene |
 | `ghscaff config` | Reconfigure credentials — wipes the vault and starts fresh |
 | `ghscaff update [--check] [--yes]` | Update to the latest stable release; asks first unless `--yes` is given. Exit codes: 0 = up to date (or installed / declined / cargo refusal), 1 = update available (`--check`), 2 = update check could not be completed (cause on stderr; also applies to plain `update`). `--dry-run` behaves like `--check`: it reports and never downloads or installs. |
 
@@ -58,6 +58,13 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 |---|---|
 | `--flow trunk\|gitflow` | Branch flow, as for `new` (under `--yes` it defaults to `trunk`). |
 | `--team SLUG:PERMISSION` | Team access, repeatable, as for `new`. Replaces the team-selection prompts; without it, `--yes` adds no team. |
+
+## `doctor`
+
+`ghscaff doctor` first verifies required status checks (as before), then
+prints a **Repository hygiene** section: one `⚠ <feature> is off (ghscaff
+apply enables it)` line per applicable security feature that is off (see
+[Security](apply-mode.md#security)). Hygiene never changes the exit code.
 
 ## Non-interactive example
 

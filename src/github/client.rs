@@ -60,6 +60,16 @@ impl GithubClient {
             .context("Failed to parse response")
     }
 
+    /// The HTTP status of a GET, without body parsing. Never fails on
+    /// 204/404: callers use the code itself to detect "off".
+    pub fn get_status(&self, path: &str) -> Result<u16> {
+        let resp = self
+            .request(reqwest::Method::GET, path)
+            .send()
+            .context("HTTP GET failed")?;
+        Ok(resp.status().as_u16())
+    }
+
     pub fn post<B: serde::Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
