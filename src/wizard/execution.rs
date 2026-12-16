@@ -128,10 +128,12 @@ fn build_wizard_init_files(
                 &year,
                 &c.owner,
             );
-            init_files.push(contents::TreeFile {
-                path: "LICENSE".into(),
-                content: license_text,
-            });
+            for name in license_choice::license_file_names(lic) {
+                init_files.push(contents::TreeFile {
+                    path: (*name).to_string(),
+                    content: license_text.clone(),
+                });
+            }
         }
     }
 

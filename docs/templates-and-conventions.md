@@ -31,6 +31,15 @@ unpublishable: `Cargo.toml` gets `publish = false` instead of `license-file`,
 the `rust-ci` job runs with `publish-check: false`, no `release.yml` is
 committed, and `pyproject.toml` keeps no `license = …` line.
 
+With a chosen license the manifest names that license and only the files
+actually committed: `Cargo.toml` carries `license = "<SPDX>"` (never
+`license-file`, which `cargo package` would reject when the file does not
+exist), `pyproject.toml` carries `license = "<SPDX>"` with `license-files`
+listing exactly the committed files, and the README's **License** section
+names the chosen license with links to those files
+(`[LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)` for the
+dual choice).
+
 ### The agentic .gitignore block
 
 GitHub's gitignore templates predate AI coding agents, so none of them ignore

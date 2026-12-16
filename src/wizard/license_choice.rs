@@ -45,6 +45,18 @@ pub fn fill_placeholders(text: &str, year: &str, owner: &str) -> String {
         .replace("[name of copyright owner]", owner)
 }
 
+/// Names of the license files the wizard commits for a chosen license: two
+/// files for the dual choice, a single `LICENSE` for any other choice.
+/// `templates::license_render` maps the same list so the rewritten manifest
+/// and README name exactly the files that land in the init commit.
+pub fn license_file_names(license: &str) -> &'static [&'static str] {
+    if license == DUAL_LICENSE {
+        &["LICENSE-MIT", "LICENSE-APACHE"]
+    } else {
+        &["LICENSE"]
+    }
+}
+
 /// Fetch the `mit` and `apache-2.0` texts and return them as `LICENSE-MIT`
 /// and `LICENSE-APACHE` with the placeholders filled in.
 pub fn dual_license_files(
@@ -102,6 +114,17 @@ mod tests {
             "Apache-2.0"
         );
         assert_eq!(LICENSE_OPTIONS[default_license_index(None)], "Apache-2.0");
+    }
+
+    #[test]
+    fn license_file_names_match_the_committed_files() {
+        assert_eq!(license_file_names("MIT"), ["LICENSE"]);
+        assert_eq!(license_file_names("Apache-2.0"), ["LICENSE"]);
+        assert_eq!(license_file_names("GPL-3.0"), ["LICENSE"]);
+        assert_eq!(
+            license_file_names(DUAL_LICENSE),
+            ["LICENSE-MIT", "LICENSE-APACHE"]
+        );
     }
 
     #[test]
