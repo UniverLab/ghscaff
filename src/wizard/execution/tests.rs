@@ -748,6 +748,7 @@ fn configure_wizard_secrets_step_sets_secret_from_env() {
         "",
         &[wizard_secret_spec()],
         false,
+        false,
     );
 
     match prev {
@@ -783,6 +784,7 @@ fn configure_wizard_secrets_step_propagates_error() {
         &config,
         "",
         &[wizard_secret_spec()],
+        false,
         false,
     );
 
@@ -902,6 +904,7 @@ fn configure_wizard_secrets_step_yes_skips_missing_secret() {
         "",
         &[wizard_secret_spec()],
         true,
+        false,
     );
 
     match prev {
@@ -934,6 +937,7 @@ fn configure_wizard_secrets_step_without_yes_prompts_for_missing_secret() {
         &config,
         "",
         &[wizard_secret_spec()],
+        false,
         false,
     );
 
@@ -1040,4 +1044,222 @@ fn ensure_watch_step_dry_run_sends_nothing() {
     let mut progress = StepCounter::new(2, true);
     ensure_watch_step(&mut progress, &client, &config).unwrap();
     assert!(snapshot(&log).is_empty());
+}
+
+// ── wizard_uses_production ──────────────────────────────────────────
+
+fn init_file(path: &str, content: &str) -> contents::TreeFile {
+    contents::TreeFile {
+        path: path.to_string(),
+        content: content.to_string(),
+    }
+}
+
+#[test]
+fn wizard_uses_production_detects_plain_environment_line() {
+    let files = vec![init_file(
+        ".github/workflows/deploy.yml",
+        "jobs:\n  deploy:\n    environment: production\n",
+    )];
+    assert!(wizard_uses_production(&files));
+}
+
+#[test]
+fn wizard_uses_production_detects_mapping_environment_line() {
+    let files = vec![init_file(
+        ".github/workflows/deploy.yml",
+        "jobs:\n  deploy:\n    environment: { name: production }\n",
+    )];
+    assert!(wizard_uses_production(&files));
+}
+
+#[test]
+fn wizard_uses_production_ignores_staging_and_non_workflows() {
+    let files = vec![
+        init_file(
+            ".github/workflows/deploy.yml",
+            "jobs:\n  deploy:\n    environment: staging\n",
+        ),
+        init_file("README.md", "environment: production\n"),
+    ];
+    assert!(!wizard_uses_production(&files));
+}
+
+// ── apply_wizard_environment_step ───────────────────────────────────
+
+fn wizard_environment_handler(put_status: u16) -> impl Fn(&str, &str) -> (u16, String) {
+    move |method, path| {
+        if method == "GET" && path == "/user" {
+            (200, r#"{"login":"octocat","id":9}"#.to_string())
+        } else if method == "GET" && path.ends_with("/deployment-branch-policies") {
+            (200, r#"{"total_count":0,"branch_policies":[]}"#.to_string())
+        } else if method == "POST" && path.ends_with("/deployment-branch-policies") {
+            (201, r#"{"name":"main"}"#.to_string())
+        } else if method == "PUT" && path.ends_with("/environments/production") {
+            (put_status, r#"{}"#.to_string())
+        } else {
+            not_found()
+        }
+    }
+}
+
+#[test]
+fn wizard_environment_step_creates_production() {
+    let (url, log) = start_recording_mock_server(wizard_environment_handler(200));
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let progress = StepCounter::new(9, false);
+    apply_wizard_environment_step(&progress, &client, &config, true).unwrap();
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/repos/owner/repo/environments/production"
+    ));
+    assert!(has_call(
+        &log,
+        "POST",
+        "/repos/owner/repo/environments/production/deployment-branch-policies"
+    ));
+}
+
+#[test]
+fn wizard_environment_step_sends_nothing_without_production() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected without a production workflow, got: {path}")
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let progress = StepCounter::new(9, false);
+    apply_wizard_environment_step(&progress, &client, &config, false).unwrap();
+    assert!(snapshot(&log).is_empty());
+}
+
+#[test]
+fn wizard_environment_step_dry_run_sends_nothing() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected for a dry run, got: {path}")
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let progress = StepCounter::new(9, true);
+    apply_wizard_environment_step(&progress, &client, &config, true).unwrap();
+    assert!(snapshot(&log).is_empty());
+}
+
+#[test]
+fn wizard_environment_step_continues_when_forbidden() {
+    let (url, log) = start_recording_mock_server(wizard_environment_handler(403));
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let progress = StepCounter::new(9, false);
+    apply_wizard_environment_step(&progress, &client, &config, true).unwrap();
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/repos/owner/repo/environments/production"
+    ));
+}
+
+// ── configure_wizard_secrets_step with production ───────────────────
+
+fn wizard_production_secrets_handler() -> impl Fn(&str, &str) -> (u16, String) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let key = STANDARD.encode([4u8; 32]);
+    let public_key = format!(r#"{{"key_id":"wizard-key","key":"{key}"}}"#);
+    move |method, path| {
+        if method == "GET"
+            && (path.contains("/organization-secrets")
+                || path.contains("/environments/production/secrets?per_page=100"))
+        {
+            (200, r#"{"secrets":[]}"#.to_string())
+        } else if method == "GET" && path.contains("/environments/production/secrets/public-key") {
+            (200, public_key.clone())
+        } else if method == "PUT" && path.contains("/environments/production/secrets/") {
+            (204, String::new())
+        } else {
+            not_found()
+        }
+    }
+}
+
+#[test]
+fn configure_wizard_secrets_step_writes_to_production_environment() {
+    let _guard = env_lock();
+    let prev = std::env::var_os(WIZARD_SECRET);
+    std::env::set_var(WIZARD_SECRET, "wizard-value");
+
+    let (url, log) = start_recording_mock_server(wizard_production_secrets_handler());
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(3, false);
+    let result = configure_wizard_secrets_step(
+        &mut progress,
+        &client,
+        &config,
+        "",
+        &[wizard_secret_spec()],
+        false,
+        true,
+    );
+
+    match prev {
+        Some(value) => std::env::set_var(WIZARD_SECRET, value),
+        None => std::env::remove_var(WIZARD_SECRET),
+    }
+    result.unwrap();
+    assert!(
+        has_call(
+            &log,
+            "PUT",
+            &format!("/repos/owner/repo/environments/production/secrets/{WIZARD_SECRET}")
+        ),
+        "secret must go to the environment path: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(m, p)| m == "PUT" && p.contains("/actions/secrets/")),
+        "secret must not go to the repository path: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn configure_wizard_secrets_step_skips_secret_present_in_production() {
+    let _guard = env_lock();
+    let prev = std::env::var_os(WIZARD_SECRET);
+    std::env::set_var(WIZARD_SECRET, "wizard-value");
+
+    let present = format!(r#"{{"secrets":[{{"name":"{WIZARD_SECRET}"}}]}}"#);
+    let (url, log) = start_recording_mock_server(move |method, path| {
+        if method == "GET" && path.contains("/environments/production/secrets?per_page=100") {
+            (200, present.clone())
+        } else {
+            wizard_production_secrets_handler()(method, path)
+        }
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(3, false);
+    let result = configure_wizard_secrets_step(
+        &mut progress,
+        &client,
+        &config,
+        "",
+        &[wizard_secret_spec()],
+        false,
+        true,
+    );
+
+    match prev {
+        Some(value) => std::env::set_var(WIZARD_SECRET, value),
+        None => std::env::remove_var(WIZARD_SECRET),
+    }
+    result.unwrap();
+    assert!(
+        !snapshot(&log).iter().any(|(m, _)| m == "PUT"),
+        "a secret present in production must not be written again: {:?}",
+        snapshot(&log)
+    );
 }

@@ -538,15 +538,32 @@ fn apply_team_access_step(
 /// Step 6 — secrets from the template (detected from the repo's marker
 /// files), skipping the ones the repo already has or its organization
 /// provides. Under `--yes` a missing vault value is skipped with a
-/// warning, never prompted.
+/// warning, never prompted. When the repo uses the `production`
+/// environment, secrets live there instead of on the repo: presence is
+/// read from the environment's list and values are written with
+/// [`crate::github::environment::set_environment_secret`].
 fn apply_missing_secrets_step(target: &ApplyTarget, yes: bool) -> Result<()> {
     let secret_specs = detect_template_secrets(&target.client, &target.owner, &target.repo_name);
     if secret_specs.is_empty() {
         return Ok(());
     }
 
-    let mut present = secrets::list_secret_names(&target.client, &target.owner, &target.repo_name)
-        .unwrap_or_default();
+    let uses_production = crate::github::environment::repo_uses_production(
+        &target.client,
+        &target.owner,
+        &target.repo_name,
+    );
+    let mut present = if uses_production {
+        crate::github::environment::list_environment_secret_names(
+            &target.client,
+            &target.owner,
+            &target.repo_name,
+            "production",
+        )
+    } else {
+        secrets::list_secret_names(&target.client, &target.owner, &target.repo_name)
+            .unwrap_or_default()
+    };
     present.extend(secrets::list_org_secret_names(
         &target.client,
         &target.owner,
@@ -577,15 +594,29 @@ fn apply_missing_secrets_step(target: &ApplyTarget, yes: bool) -> Result<()> {
             crate::wizard::prompt_secret_value(spec, &target.passphrase)?
         };
         if let Some(val) = value {
-            match secrets::set_secret(
-                &target.client,
-                &target.owner,
-                &target.repo_name,
-                &spec.name,
-                &val,
-            ) {
-                Ok(()) => println!("  ✓ Secret {} configured", spec.name),
-                Err(e) => println!("  ⚠ Failed to set {}: {e:#}", spec.name),
+            if uses_production {
+                match crate::github::environment::set_environment_secret(
+                    &target.client,
+                    &target.owner,
+                    &target.repo_name,
+                    "production",
+                    &spec.name,
+                    &val,
+                ) {
+                    Ok(()) => println!("  ✓ Secret {} configured in production", spec.name),
+                    Err(e) => println!("  ⚠ Failed to set {}: {e:#}", spec.name),
+                }
+            } else {
+                match secrets::set_secret(
+                    &target.client,
+                    &target.owner,
+                    &target.repo_name,
+                    &spec.name,
+                    &val,
+                ) {
+                    Ok(()) => println!("  ✓ Secret {} configured", spec.name),
+                    Err(e) => println!("  ⚠ Failed to set {}: {e:#}", spec.name),
+                }
             }
         }
     }
@@ -704,6 +735,7 @@ fn apply_confirmed(
     apply_develop_branch_step(target, ctx, flow)?;
     apply_topics_step(target)?;
     apply_team_access_step(target, selected_teams)?;
+    production::apply_production_environment_step(target)?;
     apply_missing_secrets_step(target, yes)?;
     watch::ensure_watched(
         &target.client,
@@ -752,6 +784,7 @@ fn create_develop_branch(client: &GithubClient, owner: &str, repo_name: &str) ->
     Ok(())
 }
 
+mod production;
 mod secrets_detect;
 
 #[cfg(test)]

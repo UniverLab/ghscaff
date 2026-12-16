@@ -96,6 +96,66 @@ fn watch_finding(client: &GithubClient, owner: &str, repo: &str) -> Option<Findi
     }
 }
 
+/// Deploy secrets that must live in the `production` environment, never at
+/// repository level, so workflows on any other branch cannot read them.
+const DEPLOY_SECRETS: &[&str] = &[
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CARGO_REGISTRY_TOKEN",
+    "CRATES_IO_TOKEN",
+    "PYPI_API_TOKEN",
+];
+
+/// Repository-level deploy secrets that belong in the `production`
+/// environment. Independent of whether the environment exists yet, so the
+/// missing-environment case reports them too.
+fn deploy_secret_findings(client: &GithubClient, owner: &str, repo: &str) -> Vec<Finding> {
+    let repo_secrets =
+        crate::github::secrets::list_secret_names(client, owner, repo).unwrap_or_default();
+    DEPLOY_SECRETS
+        .iter()
+        .filter(|name| repo_secrets.iter().any(|s| s == *name))
+        .map(|name| Finding {
+            level: Level::Warn,
+            message: format!(
+                "deploy secret {name} is repository-level; move it into the production environment"
+            ),
+        })
+        .collect()
+}
+
+/// Production-environment findings, only when the repo's workflows deploy
+/// from `production`. Never fails: unreadable state yields no findings.
+fn production_findings(client: &GithubClient, owner: &str, repo: &str) -> Vec<Finding> {
+    if !crate::github::environment::repo_uses_production(client, owner, repo) {
+        return Vec::new();
+    }
+    let state = crate::github::environment::production_state(client, owner, repo);
+    if !state.exists {
+        let mut findings = vec![Finding {
+            level: Level::Warn,
+            message: "production environment is missing (ghscaff apply creates it)".to_string(),
+        }];
+        findings.extend(deploy_secret_findings(client, owner, repo));
+        return findings;
+    }
+    let mut findings = Vec::new();
+    if !state.has_reviewer {
+        findings.push(Finding {
+            level: Level::Warn,
+            message: "production environment has no required reviewer".to_string(),
+        });
+    }
+    if !state.main_only {
+        findings.push(Finding {
+            level: Level::Warn,
+            message: "production environment accepts branches other than main".to_string(),
+        });
+    }
+    findings.extend(deploy_secret_findings(client, owner, repo));
+    findings
+}
+
 /// First hygiene checks: one `Warn` per applicable-but-off security
 /// feature, plus the signed-commit checks. Never fails: unreadable state
 /// yields no findings so hygiene can never change the exit code.
@@ -121,6 +181,7 @@ pub(crate) fn run_hygiene_checks(
     findings.extend(signed_commits_finding(client, owner, repo, branch));
     findings.extend(signing_key_finding(client));
     findings.extend(watch_finding(client, owner, repo));
+    findings.extend(production_findings(client, owner, repo));
     findings
 }
 
@@ -339,5 +400,230 @@ mod tests {
         let finding = watch_finding(&client, "o", "r").expect("missing watch finding");
         assert_eq!(finding.level, Level::Warn);
         assert_eq!(finding.message, "cannot read the watch state (403)");
+    }
+
+    fn production_deploy_workflow_b64() -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        STANDARD.encode(
+            b"jobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: production\n    steps: []\n",
+        )
+    }
+
+    /// Mock layering production endpoints over [`all_off_handler`]:
+    /// a deploy workflow, a healthy environment, and the given
+    /// repo-level secret list.
+    fn production_hygiene_handler(
+        env_body: &'static str,
+        policies_body: &'static str,
+        repo_secrets: &'static str,
+    ) -> impl Fn(&str, &str) -> (u16, String) {
+        let workflow_encoded = production_deploy_workflow_b64();
+        move |method, path| {
+            if method == "GET" && path.ends_with("/contents/.github/workflows") {
+                return (
+                    200,
+                    r#"[{"name":"deploy.yml","path":".github/workflows/deploy.yml","type":"file"}]"#
+                        .to_string(),
+                );
+            }
+            if method == "GET" && path.contains("/contents/") && path.contains("workflows") {
+                return (
+                    200,
+                    format!(r#"{{"content":"{workflow_encoded}","encoding":"base64"}}"#),
+                );
+            }
+            if method == "GET" && path.ends_with("/environments/production") {
+                return (200, env_body.to_string());
+            }
+            if method == "GET" && path.ends_with("/deployment-branch-policies") {
+                return (200, policies_body.to_string());
+            }
+            if method == "GET" && path.contains("/actions/secrets?per_page=100") {
+                return (200, repo_secrets.to_string());
+            }
+            all_off_handler(method, path)
+        }
+    }
+
+    fn production_messages(findings: &[Finding]) -> Vec<&str> {
+        findings
+            .iter()
+            .filter(|f| f.message.contains("production") || f.message.contains("deploy secret"))
+            .map(|f| f.message.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn hygiene_warns_when_production_environment_is_missing() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/contents/.github/workflows") {
+                return (
+                    200,
+                    r#"[{"name":"deploy.yml","path":".github/workflows/deploy.yml","type":"file"}]"#
+                        .to_string(),
+                );
+            }
+            if method == "GET" && path.contains("/contents/") && path.contains("workflows") {
+                let encoded = production_deploy_workflow_b64();
+                return (
+                    200,
+                    format!(r#"{{"content":"{encoded}","encoding":"base64"}}"#),
+                );
+            }
+            if method == "GET" && path.contains("/environments/") {
+                return (404, r#"{"message":"Not Found"}"#.to_string());
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message == "production environment is missing (ghscaff apply creates it)"),
+            "missing-environment warning: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_warns_for_deploy_secrets_even_when_environment_is_missing() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/contents/.github/workflows") {
+                return (
+                    200,
+                    r#"[{"name":"deploy.yml","path":".github/workflows/deploy.yml","type":"file"}]"#
+                        .to_string(),
+                );
+            }
+            if method == "GET" && path.contains("/contents/") && path.contains("workflows") {
+                let encoded = production_deploy_workflow_b64();
+                return (
+                    200,
+                    format!(r#"{{"content":"{encoded}","encoding":"base64"}}"#),
+                );
+            }
+            if method == "GET" && path.contains("/environments/") {
+                return (404, r#"{"message":"Not Found"}"#.to_string());
+            }
+            if method == "GET" && path.contains("/actions/secrets?per_page=100") {
+                return (
+                    200,
+                    r#"{"secrets":[{"name":"PYPI_API_TOKEN"}]}"#.to_string(),
+                );
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message == "production environment is missing (ghscaff apply creates it)"),
+            "missing-environment warning: {findings:?}"
+        );
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message
+                    == "deploy secret PYPI_API_TOKEN is repository-level; move it into the production environment"),
+            "deploy-secret warning alongside missing environment: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_warns_when_production_has_no_reviewer() {
+        let (url, _log) = start_recording_mock_server(production_hygiene_handler(
+            r#"{"reviewers":[]}"#,
+            r#"{"total_count":1,"branch_policies":[{"name":"main"}]}"#,
+            r#"{"secrets":[]}"#,
+        ));
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message == "production environment has no required reviewer"),
+            "no-reviewer warning: {findings:?}"
+        );
+        assert!(
+            !production_messages(&findings)
+                .contains(&"production environment accepts branches other than main"),
+            "healthy scope must not warn: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_warns_when_production_accepts_other_branches() {
+        let (url, _log) = start_recording_mock_server(production_hygiene_handler(
+            r#"{"reviewers":[{"type":"User","id":1}]}"#,
+            r#"{"total_count":2,"branch_policies":[{"name":"main"},{"name":"dev"}]}"#,
+            r#"{"secrets":[]}"#,
+        ));
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message == "production environment accepts branches other than main"),
+            "scope warning: {findings:?}"
+        );
+        assert!(
+            !production_messages(&findings)
+                .contains(&"production environment has no required reviewer"),
+            "present reviewer must not warn: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_warns_for_repository_level_deploy_secrets() {
+        let (url, _log) = start_recording_mock_server(production_hygiene_handler(
+            r#"{"reviewers":[{"type":"User","id":1}]}"#,
+            r#"{"total_count":1,"branch_policies":[{"name":"main"}]}"#,
+            r#"{"secrets":[{"name":"CARGO_REGISTRY_TOKEN"},{"name":"UNRELATED"}]}"#,
+        ));
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message
+                    == "deploy secret CARGO_REGISTRY_TOKEN is repository-level; move it into the production environment"),
+            "deploy-secret warning: {findings:?}"
+        );
+        assert!(
+            !findings.iter().any(|f| f.message.contains("UNRELATED")),
+            "non-deploy secrets must not warn: {findings:?}"
+        );
+    }
+
+    fn staging_deploy_workflow_b64() -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        STANDARD.encode(
+            b"jobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: staging\n    steps: []\n",
+        )
+    }
+
+    #[test]
+    fn hygiene_stays_silent_on_production_without_production_workflows() {
+        let staging_encoded = staging_deploy_workflow_b64();
+        let (url, _log) = start_recording_mock_server(move |method, path| {
+            if method == "GET" && path.contains("/environments/") {
+                panic!("no environment request without a production workflow: {path}");
+            }
+            if method == "GET" && path.ends_with("/contents/.github/workflows") {
+                return (
+                    200,
+                    r#"[{"name":"deploy.yml","path":".github/workflows/deploy.yml","type":"file"}]"#
+                        .to_string(),
+                );
+            }
+            if method == "GET" && path.contains("/contents/") && path.contains("workflows") {
+                return (
+                    200,
+                    format!(r#"{{"content":"{staging_encoded}","encoding":"base64"}}"#),
+                );
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            production_messages(&findings).is_empty(),
+            "no production findings without a production workflow: {findings:?}"
+        );
     }
 }

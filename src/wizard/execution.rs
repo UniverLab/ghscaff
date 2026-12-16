@@ -1,8 +1,8 @@
 use anyhow::Result;
 
 use crate::github::{
-    branches, client::GithubClient, contents, labels, repo, secrets, security, signing, teams,
-    watch,
+    branches, client::GithubClient, contents, environment, labels, repo, secrets, security,
+    signing, teams, watch,
 };
 use crate::templates;
 
@@ -284,6 +284,62 @@ fn apply_wizard_protections_step(
     Ok(())
 }
 
+/// Whether the boilerplate about to be committed deploys from
+/// `production`: at least one workflow file carries that environment.
+fn wizard_uses_production(init_files: &[contents::TreeFile]) -> bool {
+    let sources: Vec<crate::checks::WorkflowSource> = init_files
+        .iter()
+        .map(|f| crate::checks::WorkflowSource {
+            path: &f.path,
+            content: &f.content,
+        })
+        .collect();
+    crate::checks::workflows_use_production(&sources)
+}
+
+/// Environment step — ensure the `production` environment when the new
+/// repo's workflows deploy from it. A 403 or 422 (a plan or scope the
+/// token cannot satisfy) prints a skip warning and setup continues; any
+/// other error still stops the wizard. Under `--dry-run` nothing is
+/// called. This step prints its own lines, outside the numbered counter,
+/// so step totals never depend on the template's workflows.
+fn apply_wizard_environment_step(
+    progress: &StepCounter,
+    client: &GithubClient,
+    c: &WizardConfig,
+    uses_production: bool,
+) -> Result<()> {
+    if !uses_production {
+        return Ok(());
+    }
+    if progress.dry_run {
+        println!("  [dry-run] production environment");
+        return Ok(());
+    }
+    let user = repo::get_user(client)?;
+    match environment::ensure_production(client, &c.owner, &c.name, user.id) {
+        Ok(()) => {
+            println!(
+                "  ✓ production environment protected (reviewer {}, main only)",
+                user.login
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if msg.contains("403") || msg.contains("422") {
+                println!(
+                    "  ⚠ production environment skipped ({})",
+                    watch::status_text(&e)
+                );
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
 /// Protect one branch. A 403 means the account's plan has no branch protection
 /// for this repo (a private repo on a free plan): the wizard says so and goes on
 /// to labels, topics, teams and secrets instead of leaving the repo half set up.
@@ -406,7 +462,10 @@ fn grant_wizard_team_access_step(
 /// Step 9 — template secrets: organization → vault → prompt. A secret the
 /// organization already provides is never copied onto the repo. Under
 /// `--yes` the vault is the last resort: a missing value is skipped with
-/// a warning, never prompted.
+/// a warning, never prompted. When the new repo uses the `production`
+/// environment, secrets live there instead of on the repo: presence is
+/// read from the environment's list and values are written with
+/// [`environment::set_environment_secret`].
 fn configure_wizard_secrets_step(
     progress: &mut StepCounter,
     client: &GithubClient,
@@ -414,12 +473,21 @@ fn configure_wizard_secrets_step(
     passphrase: &str,
     secret_specs: &[templates::SecretSpec],
     yes: bool,
+    uses_production: bool,
 ) -> Result<()> {
     if secret_specs.is_empty() {
         return Ok(());
     }
-    let org_secrets = secrets::list_org_secret_names(client, &c.owner, &c.name);
-    let to_configure = templates::secrets_to_configure(secret_specs, &org_secrets);
+    let mut present = secrets::list_org_secret_names(client, &c.owner, &c.name);
+    if uses_production {
+        present.extend(environment::list_environment_secret_names(
+            client,
+            &c.owner,
+            &c.name,
+            "production",
+        ));
+    }
+    let to_configure = templates::secrets_to_configure(secret_specs, &present);
     for spec in secret_specs {
         if !to_configure.iter().any(|s| s.name == spec.name) {
             println!("  ◆ Secret {}: provided by the organization", spec.name);
@@ -439,10 +507,30 @@ fn configure_wizard_secrets_step(
             prompt_secret_value(spec, passphrase)?
         };
         if let Some(val) = value {
-            progress.run(&format!("configure secret {}", spec.name), || {
-                secrets::set_secret(client, &c.owner, &c.name, &spec.name, &val)?;
-                Ok(())
-            })?;
+            if uses_production {
+                progress.run(
+                    &format!("configure secret {} in production", spec.name),
+                    || {
+                        environment::set_environment_secret(
+                            client,
+                            &c.owner,
+                            &c.name,
+                            "production",
+                            &spec.name,
+                            &val,
+                        )?;
+                        Ok(())
+                    },
+                )?;
+                if !progress.dry_run {
+                    println!("  ✓ Secret {} configured in production", spec.name);
+                }
+            } else {
+                progress.run(&format!("configure secret {}", spec.name), || {
+                    secrets::set_secret(client, &c.owner, &c.name, &spec.name, &val)?;
+                    Ok(())
+                })?;
+            }
         } else {
             progress.skip(); // keep total consistent even when skipped
         }
@@ -494,6 +582,10 @@ pub(super) fn execute(
     // 5b. Security features
     apply_wizard_security_step(&mut progress, client, c, dry_run)?;
 
+    // 5c. Production environment, only when the boilerplate deploys from it.
+    let uses_production = wizard_uses_production(&init_files);
+    apply_wizard_environment_step(&progress, client, c, uses_production)?;
+
     // 6. Labels
     sync_wizard_labels_step(&mut progress, client, c)?;
 
@@ -511,6 +603,7 @@ pub(super) fn execute(
         passphrase,
         &plan.secret_specs,
         yes,
+        uses_production,
     )?;
 
     println!();

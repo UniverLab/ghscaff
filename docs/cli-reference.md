@@ -74,7 +74,10 @@ account warning when no SSH signing key is registered (or the token
 lacks the `admin:ssh_signing_key` scope to list them) — plus a watch
 warning when you do not watch the repository (`⚠ you are not watching
 <owner>/<repo> (ghscaff apply subscribes you)`), or when the watch
-state is unreadable. Hygiene never changes the exit code.
+state is unreadable — plus production warnings when a workflow file
+sets `environment: production` (missing environment, no required
+reviewer, non-`main` branch scope, and each repo-level deploy secret).
+Hygiene never changes the exit code.
 
 ## Non-interactive example
 

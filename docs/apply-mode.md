@@ -32,7 +32,17 @@ ghscaff apply
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
   Only asked for when a workflow file uses `secrets.<NAME>`; marker files
-  alone (such as `pyproject.toml`) never trigger a prompt.
+  alone (such as `pyproject.toml`) never trigger a prompt. When a
+  workflow file sets `environment: production`, secrets are stored in
+  the `production` environment instead of on the repo
+  (`✓ Secret <NAME> configured in production`).
+- ✅ Production environment — when a workflow file sets
+  `environment: production` (or `environment: { name: production }`),
+  apply creates the `production` environment with you as the required
+  reviewer and a `main`-only branch policy
+  (`✓ production environment protected (reviewer <login>, main only)`).
+  A `403` or `422` prints `⚠ production environment skipped (<status>)`
+  and the run continues. With `--dry-run` nothing is called.
 - ✅ Team access — optionally select teams and assign permissions interactively.
 - ✅ CI/CD workflows — included in the boilerplate.
 - ✅ `develop` branch — created if absent, **gitflow only**. Under
@@ -96,7 +106,14 @@ registered, or `⚠ cannot list your signing keys (token lacks the
 admin:ssh_signing_key scope)` when the token cannot list them — plus a
 watch check: `⚠ you are not watching <owner>/<repo> (ghscaff apply
 subscribes you)` when you do not watch the repository, or `⚠ cannot
-read the watch state (<status>)` when the watch state is unreadable.
+read the watch state (<status>)` when the watch state is unreadable —
+plus production checks when a workflow file sets
+`environment: production`: `⚠ production environment is missing
+(ghscaff apply creates it)`, `⚠ production environment has no required
+reviewer`, `⚠ production environment accepts branches other than main`,
+and one `⚠ deploy secret <NAME> is repository-level; move it into the
+production environment` per deploy secret stored on the repo instead of
+in the environment.
 When nothing is off it prints `✓ No hygiene issues found.`. Hygiene
 findings never change the exit code: `doctor` still exits non-zero
 only when a required status check can never be satisfied.

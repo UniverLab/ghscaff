@@ -45,6 +45,12 @@ Ghscaff then performs the full setup automatically:
   key, while GitHub already signs squash merges. A `403` prints
   `⚠ Signed commits requirement skipped (403 Forbidden)` and setup
   continues. Pass `--no-signed-commits` to skip this.
+- Creates the `production` environment when the boilerplate deploys from
+  it (a workflow file sets `environment: production`), with you as the
+  required reviewer and a `main`-only branch policy
+  (`✓ production environment protected (reviewer <login>, main only)`).
+  A `403` or `422` prints `⚠ production environment skipped (<status>)`
+  and setup continues; `--dry-run` calls nothing.
 - Enables the [security features](apply-mode.md#security) — vulnerability
   alerts, automated security fixes, secret scanning (+ push protection on
   public repositories) and CodeQL default setup (when the repository has
@@ -55,7 +61,9 @@ Ghscaff then performs the full setup automatically:
   — creates missing, updates changed, removes non-standard.
 - Configures required GitHub Actions
   [secrets](templates-and-conventions.md#secrets) from the vault,
-  environment, or an interactive prompt.
+  environment, or an interactive prompt — stored in the `production`
+  environment (`✓ Secret <NAME> configured in production`) when the
+  boilerplate deploys from it, on the repo otherwise.
 - Offers to enable the GitHub Sponsor button.
 
 ## Non-interactive mode (agents)

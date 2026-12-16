@@ -1027,3 +1027,210 @@ fn apply_missing_secrets_step_without_yes_prompts_for_missing_secret() {
         "without --yes a missing secret prompts, which fails without a TTY"
     );
 }
+
+// ── apply_production_environment_step ───────────────────────────────
+
+fn production_workflow_b64(environment_line: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.encode(
+        format!(
+            "name: Deploy\non: [push]\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    {environment_line}\n    steps:\n      - run: echo ${{{{ secrets.{STEP_SECRET} }}}}\n"
+        )
+        .as_bytes(),
+    )
+}
+
+/// Mock serving a repo whose deploy workflow carries `environment_line`,
+/// plus the `/user` identity the environment step reads the reviewer from.
+fn production_handler(
+    environment_line: &'static str,
+    put_status: u16,
+) -> impl Fn(&str, &str) -> (u16, String) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let cargo_encoded = STANDARD.encode(b"[package]\nname = \"test\"");
+    let workflow_encoded = production_workflow_b64(environment_line);
+    move |method, path| {
+        if method == "GET" && path == "/user" {
+            (200, r#"{"login":"octocat","id":1}"#.to_string())
+        } else if path.contains("/contents/Cargo.toml") {
+            (
+                200,
+                format!(r#"{{"content":"{cargo_encoded}","encoding":"base64"}}"#),
+            )
+        } else if path.ends_with("/contents/.github/workflows") {
+            (
+                200,
+                r#"[{"name":"deploy.yml","path":".github/workflows/deploy.yml","type":"file"}]"#
+                    .to_string(),
+            )
+        } else if path.contains("/contents/") && path.contains("workflows") {
+            (
+                200,
+                format!(r#"{{"content":"{workflow_encoded}","encoding":"base64"}}"#),
+            )
+        } else if method == "GET" && path.ends_with("/deployment-branch-policies") {
+            (200, r#"{"total_count":0,"branch_policies":[]}"#.to_string())
+        } else if method == "POST" && path.ends_with("/deployment-branch-policies") {
+            (201, r#"{"name":"main"}"#.to_string())
+        } else if method == "PUT" && path.ends_with("/environments/production") {
+            (put_status, r#"{}"#.to_string())
+        } else {
+            not_found()
+        }
+    }
+}
+
+#[test]
+fn production_step_creates_environment_for_production_workflow() {
+    let (url, log) =
+        start_recording_mock_server(production_handler("environment: production", 200));
+    let target = target_for(&url);
+    production::apply_production_environment_step(&target).unwrap();
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/repos/owner/repo/environments/production"
+    ));
+    assert!(has_call(
+        &log,
+        "POST",
+        "/repos/owner/repo/environments/production/deployment-branch-policies"
+    ));
+}
+
+#[test]
+fn production_step_sends_nothing_without_production_workflow() {
+    let (url, log) = start_recording_mock_server(production_handler("environment: staging", 200));
+    let target = target_for(&url);
+    production::apply_production_environment_step(&target).unwrap();
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(_, p)| p.contains("/environments/")),
+        "no environment request without a production workflow: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn production_step_continues_when_creation_is_forbidden() {
+    let (url, log) =
+        start_recording_mock_server(production_handler("environment: production", 403));
+    let target = target_for(&url);
+    production::apply_production_environment_step(&target).unwrap();
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/repos/owner/repo/environments/production"
+    ));
+}
+
+#[test]
+fn production_step_propagates_unexpected_errors() {
+    let (url, _) = start_recording_mock_server(production_handler("environment: production", 500));
+    let target = target_for(&url);
+    assert!(production::apply_production_environment_step(&target).is_err());
+}
+
+// ── apply_missing_secrets_step with production ──────────────────────
+
+/// Mock serving a production deploy workflow plus empty environment
+/// secrets: the repo-level list already holds the secret, proving
+/// presence is read from the environment instead.
+fn production_secrets_handler() -> impl Fn(&str, &str) -> (u16, String) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let cargo_encoded = STANDARD.encode(b"[package]\nname = \"test\"");
+    let workflow_encoded = production_workflow_b64("environment: production");
+    let public_key = public_key_json();
+    move |method, path| {
+        if path.contains("/contents/Cargo.toml") {
+            (
+                200,
+                format!(r#"{{"content":"{cargo_encoded}","encoding":"base64"}}"#),
+            )
+        } else if path.ends_with("/contents/.github/workflows") {
+            (
+                200,
+                r#"[{"name":"deploy.yml","path":".github/workflows/deploy.yml","type":"file"}]"#
+                    .to_string(),
+            )
+        } else if path.contains("/contents/") && path.contains("workflows") {
+            (
+                200,
+                format!(r#"{{"content":"{workflow_encoded}","encoding":"base64"}}"#),
+            )
+        } else if method == "GET" && path.contains("/environments/production/secrets?per_page=100")
+        {
+            (200, r#"{"secrets":[]}"#.to_string())
+        } else if method == "GET" && path.contains("/environments/production/secrets/public-key") {
+            (200, public_key.clone())
+        } else if method == "PUT" && path.contains("/environments/production/secrets/") {
+            (204, String::new())
+        } else if method == "GET" && path.contains("/actions/secrets?per_page=100") {
+            (
+                200,
+                format!(r#"{{"secrets":[{{"name":"{STEP_SECRET}"}}]}}"#),
+            )
+        } else {
+            not_found()
+        }
+    }
+}
+
+#[test]
+fn apply_missing_secrets_step_writes_to_production_environment() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home_with_rust_secrets();
+    let prev_secret = set_step_secret_env();
+
+    let (url, log) = start_recording_mock_server(production_secrets_handler());
+    let target = target_for(&url);
+    let result = apply_missing_secrets_step(&target, false);
+
+    restore_step_secret_env(prev_secret);
+    restore_home(prev_home);
+    result.unwrap();
+    assert!(
+        has_call(
+            &log,
+            "PUT",
+            &format!("/repos/owner/repo/environments/production/secrets/{STEP_SECRET}")
+        ),
+        "secret must go to the environment path: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(m, p)| m == "PUT" && p.contains("/actions/secrets/")),
+        "secret must not go to the repository path: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_missing_secrets_step_skips_secret_present_in_production() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home_with_rust_secrets();
+    let prev_secret = set_step_secret_env();
+
+    let present = format!(r#"{{"secrets":[{{"name":"{STEP_SECRET}"}}]}}"#);
+    let (url, log) = start_recording_mock_server(move |method, path| {
+        if method == "GET" && path.contains("/environments/production/secrets?per_page=100") {
+            (200, present.clone())
+        } else {
+            production_secrets_handler()(method, path)
+        }
+    });
+    let target = target_for(&url);
+    let result = apply_missing_secrets_step(&target, false);
+
+    restore_step_secret_env(prev_secret);
+    restore_home(prev_home);
+    result.unwrap();
+    assert!(
+        !has_put(&log),
+        "a secret present in production must not be written again: {:?}",
+        snapshot(&log)
+    );
+}
