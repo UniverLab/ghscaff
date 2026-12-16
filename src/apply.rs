@@ -3,6 +3,7 @@ use std::process::Command;
 
 use crate::flow::{self, Flow};
 use crate::github::{client::GithubClient, labels, repo, secrets, teams};
+use secrets_detect::detect_template_secrets;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -135,32 +136,6 @@ fn check_file_exists(client: &GithubClient, owner: &str, repo: &str, path: &str)
         Ok(_) => Ok(true),
         Err(_) => Ok(false),
     }
-}
-
-/// Detect which template a repo was scaffolded from by its marker files and
-/// return the secrets those templates declare. Unlike the wizard (which knows the
-/// chosen template), `apply` runs against an existing repo, so we infer it from
-/// language marker files. Secrets are de-duplicated by name across matches.
-fn detect_template_secrets(
-    client: &GithubClient,
-    owner: &str,
-    repo: &str,
-) -> Vec<crate::templates::SecretSpec> {
-    const MARKERS: &[(&str, &[&str])] = &[
-        ("Cargo.toml", &["rust"]),
-        ("pyproject.toml", &["python-fastapi", "python-module"]),
-    ];
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    MARKERS
-        .iter()
-        .filter(|(marker, _)| check_file_exists(client, owner, repo, marker).unwrap_or(false))
-        .flat_map(|(_, langs)| {
-            langs
-                .iter()
-                .flat_map(|lang| crate::templates::load_secrets(lang))
-        })
-        .filter(|spec| seen.insert(spec.name.clone()))
-        .collect()
 }
 
 /// Sync labels idempotently - create missing, update existing
@@ -725,6 +700,8 @@ fn create_develop_branch(client: &GithubClient, owner: &str, repo_name: &str) ->
     branches::create_branch(client, owner, repo_name, "develop", &main_sha)?;
     Ok(())
 }
+
+mod secrets_detect;
 
 #[cfg(test)]
 mod step_tests;
@@ -1705,12 +1682,27 @@ mod tests {
         let _guard = env_lock();
 
         let cargo_encoded = STANDARD.encode(b"[package]\nname = \"test\"");
+        let workflow_encoded = STANDARD.encode(b"run: echo ${{ secrets.CARGO_REGISTRY_TOKEN }}");
 
         let url = start_mock_server(move |path| {
             if path.contains("/contents/Cargo.toml") {
                 (
                     200,
                     format!(r#"{{"content":"{}","encoding":"base64"}}"#, cargo_encoded),
+                )
+            } else if path.ends_with("/contents/.github/workflows") {
+                (
+                    200,
+                    r#"[{"name":"ci.yml","path":".github/workflows/ci.yml","type":"file"}]"#
+                        .to_string(),
+                )
+            } else if path.contains("/contents/") && path.contains("workflows") {
+                (
+                    200,
+                    format!(
+                        r#"{{"content":"{}","encoding":"base64"}}"#,
+                        workflow_encoded
+                    ),
                 )
             } else {
                 (404, r#"{"message":"Not Found"}"#.to_string())

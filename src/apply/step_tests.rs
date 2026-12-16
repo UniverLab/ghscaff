@@ -369,12 +369,25 @@ fn public_key_json() -> String {
 fn secrets_handler(secrets_list: String) -> impl Fn(&str, &str) -> (u16, String) {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let cargo_encoded = STANDARD.encode(b"[package]\nname = \"test\"");
+    let workflow_encoded =
+        STANDARD.encode(format!("run: echo ${{{{ secrets.{STEP_SECRET} }}}}").as_bytes());
     let public_key = public_key_json();
     move |method, path| {
         if path.contains("/contents/Cargo.toml") {
             (
                 200,
                 format!(r#"{{"content":"{cargo_encoded}","encoding":"base64"}}"#),
+            )
+        } else if path.ends_with("/contents/.github/workflows") {
+            (
+                200,
+                r#"[{"name":"ci.yml","path":".github/workflows/ci.yml","type":"file"}]"#
+                    .to_string(),
+            )
+        } else if path.contains("/contents/") && path.contains("workflows") {
+            (
+                200,
+                format!(r#"{{"content":"{workflow_encoded}","encoding":"base64"}}"#),
             )
         } else if method == "GET" && path.contains("/actions/secrets?per_page=100") {
             (200, secrets_list.clone())

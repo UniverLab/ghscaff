@@ -25,6 +25,8 @@ ghscaff apply
 - ✅ Branch protection on `main`, with required status checks automatically derived from the CI workflow.
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
+  Only asked for when a workflow file uses `secrets.<NAME>`; marker files
+  alone (such as `pyproject.toml`) never trigger a prompt.
 - ✅ Team access — optionally select teams and assign permissions interactively.
 - ✅ CI/CD workflows — included in the boilerplate.
 - ✅ `develop` branch — created if absent, **gitflow only**. Under

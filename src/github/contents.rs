@@ -66,6 +66,35 @@ pub fn fetch_workflow_sources(
     fetched
 }
 
+#[derive(Deserialize)]
+struct WorkflowDirEntry {
+    name: String,
+    #[serde(default)]
+    path: String,
+}
+
+/// List the `.github/workflows/*.yml` and `*.yaml` paths of a repo.
+/// Returns an empty vector when the directory is missing (404), is not a
+/// directory listing, or the request fails.
+pub fn list_workflow_paths(client: &GithubClient, owner: &str, repo: &str) -> Vec<String> {
+    let api_path = format!("/repos/{owner}/{repo}/contents/.github/workflows");
+    let entries: Vec<WorkflowDirEntry> = match client.get(&api_path) {
+        Ok(entries) => entries,
+        Err(_) => return vec![],
+    };
+    entries
+        .into_iter()
+        .filter(|entry| entry.name.ends_with(".yml") || entry.name.ends_with(".yaml"))
+        .map(|entry| {
+            if entry.path.is_empty() {
+                format!(".github/workflows/{}", entry.name)
+            } else {
+                entry.path
+            }
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 struct BlobBody {
     content: String,
@@ -846,6 +875,34 @@ mod tests {
         let result =
             fetch_workflow_sources(&client, "owner", "repo", &[".github/workflows/ci.yml"]);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn list_workflow_paths_keeps_only_yml_and_yaml() {
+        let response = r#"[{"name":"ci.yml","path":".github/workflows/ci.yml","type":"file"},{"name":"release.yaml","path":".github/workflows/release.yaml","type":"file"},{"name":"README.md","path":".github/workflows/README.md","type":"file"},{"name":"nested","path":".github/workflows/nested","type":"dir"}]"#;
+        let url = start_mock_server(move |path| {
+            if path.ends_with("/contents/.github/workflows") {
+                (200, response.to_string())
+            } else {
+                (404, r#"{"message":"Not Found"}"#.to_string())
+            }
+        });
+        let client = mock_client(&url);
+        let result = list_workflow_paths(&client, "owner", "repo");
+        assert_eq!(
+            result,
+            vec![
+                ".github/workflows/ci.yml".to_string(),
+                ".github/workflows/release.yaml".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_workflow_paths_returns_empty_on_missing_dir() {
+        let url = start_mock_server(|_| (404, r#"{"message":"Not Found"}"#.to_string()));
+        let client = mock_client(&url);
+        assert!(list_workflow_paths(&client, "owner", "repo").is_empty());
     }
 
     #[test]
