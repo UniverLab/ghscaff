@@ -5,6 +5,7 @@ pub mod labels;
 pub mod repo;
 pub mod secrets;
 pub mod security;
+pub mod signing;
 pub mod sponsors;
 pub mod teams;
 

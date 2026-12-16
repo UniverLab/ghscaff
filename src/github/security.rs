@@ -88,7 +88,7 @@ fn http_status(err: &anyhow::Error) -> Option<u16> {
         .find(|n| matches!(n, 403 | 404 | 422))
 }
 
-fn is_not_found(err: &anyhow::Error) -> bool {
+pub(crate) fn is_not_found(err: &anyhow::Error) -> bool {
     http_status(err) == Some(404)
 }
 

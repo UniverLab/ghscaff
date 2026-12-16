@@ -50,6 +50,7 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 | `--template LANGUAGE\|none` | Boilerplate language, or `none` for an empty repo (default: `none` under `--yes`). An unknown language fails listing the available ones. |
 | `--license ID\|none` | One of `MIT`, `Apache-2.0`, `GPL-3.0`, or `none` (default: `MIT` under `--yes`). |
 | `--no-labels` | Skip creating the standard labels (default: labels are created). |
+| `--no-signed-commits` | Skip requiring verified signed commits on the long-lived branches (default: signed commits are enforced on `main`, and on `develop` under gitflow). |
 | `--team SLUG:PERMISSION` | Team access, repeatable. `PERMISSION` is one of `pull`, `triage`, `push`, `admin`. Given at least once, it replaces the team-selection prompts (org owners only; ignored for personal repos). |
 
 ## `apply` flags
@@ -58,13 +59,18 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 |---|---|
 | `--flow trunk\|gitflow` | Branch flow, as for `new` (under `--yes` it defaults to `trunk`). |
 | `--team SLUG:PERMISSION` | Team access, repeatable, as for `new`. Replaces the team-selection prompts; without it, `--yes` adds no team. |
+| `--no-signed-commits` | Skip requiring verified signed commits on `main` (default: signed commits are enforced). |
 
 ## `doctor`
 
 `ghscaff doctor` first verifies required status checks (as before), then
 prints a **Repository hygiene** section: one `⚠ <feature> is off (ghscaff
 apply enables it)` line per applicable security feature that is off (see
-[Security](apply-mode.md#security)). Hygiene never changes the exit code.
+[Security](apply-mode.md#security)), plus the signed-commit checks — a
+warning when the default branch does not require signed commits, and an
+account warning when no SSH signing key is registered (or the token
+lacks the `admin:ssh_signing_key` scope to list them). Hygiene never
+changes the exit code.
 
 ## Non-interactive example
 

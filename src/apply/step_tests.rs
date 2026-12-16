@@ -116,7 +116,7 @@ fn branch_protection_handler(put_status: u16) -> impl Fn(&str, &str) -> (u16, St
 fn apply_branch_protection_step_puts_protection() {
     let (url, log) = start_recording_mock_server(branch_protection_handler(200));
     let target = target_for(&url);
-    apply_branch_protection_step(&target).unwrap();
+    apply_branch_protection_step(&target, false).unwrap();
     assert!(has_call(
         &log,
         "GET",
@@ -133,12 +133,106 @@ fn apply_branch_protection_step_puts_protection() {
 fn apply_branch_protection_step_survives_error() {
     let (url, log) = start_recording_mock_server(branch_protection_handler(500));
     let target = target_for(&url);
-    apply_branch_protection_step(&target).unwrap();
+    apply_branch_protection_step(&target, false).unwrap();
     assert!(has_call(
         &log,
         "PUT",
         "/repos/owner/repo/branches/main/protection"
     ));
+}
+
+fn signing_handler(signing_status: u16) -> impl Fn(&str, &str) -> (u16, String) {
+    move |method, path| {
+        if method == "GET" && path.contains("/git/ref/heads/main") {
+            (
+                200,
+                r#"{"ref":"refs/heads/main","object":{"sha":"abc123"}}"#.to_string(),
+            )
+        } else if method == "PUT" && path.contains("/branches/main/protection") {
+            (200, "{}".to_string())
+        } else if method == "POST" && path.contains("/required_signatures") {
+            (signing_status, "{}".to_string())
+        } else if method == "GET" && path == "/repos/owner/repo" {
+            (
+                200,
+                r#"{"full_name":"owner/repo","html_url":"https://github.com/owner/repo","default_branch":"main","topics":[]}"#.to_string(),
+            )
+        } else if method == "PUT" && path.contains("/topics") {
+            (200, r#"{"names":["github","scaffold"]}"#.to_string())
+        } else {
+            not_found()
+        }
+    }
+}
+
+#[test]
+fn apply_branch_protection_step_posts_required_signatures_for_main() {
+    let (url, log) = start_recording_mock_server(signing_handler(200));
+    let target = target_for(&url);
+    apply_branch_protection_step(&target, false).unwrap();
+    assert!(has_call(
+        &log,
+        "POST",
+        "/repos/owner/repo/branches/main/protection/required_signatures"
+    ));
+}
+
+#[test]
+fn apply_branch_protection_step_flag_sends_nothing() {
+    let (url, log) = start_recording_mock_server(signing_handler(200));
+    let target = target_for(&url);
+    apply_branch_protection_step(&target, true).unwrap();
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("required_signatures")),
+        "no signing request with --no-signed-commits: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/main/protection"),
+        "branch protection still applies with --no-signed-commits: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_branch_protection_step_skipped_protection_sends_no_signing() {
+    let (url, log) = start_recording_mock_server(|method, path| {
+        if method == "GET" && path.contains("/git/ref/heads/main") {
+            (
+                200,
+                r#"{"ref":"refs/heads/main","object":{"sha":"abc123"}}"#.to_string(),
+            )
+        } else if method == "PUT" && path.contains("/branches/main/protection") {
+            (403, r#"{"message":"Forbidden"}"#.to_string())
+        } else {
+            not_found()
+        }
+    });
+    let target = target_for(&url);
+    apply_branch_protection_step(&target, false).unwrap();
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("required_signatures")),
+        "no signing request when protection was skipped: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_branch_protection_step_signing_forbidden_continues_to_later_steps() {
+    let (url, log) = start_recording_mock_server(signing_handler(403));
+    let target = target_for(&url);
+    apply_branch_protection_step(&target, false).unwrap();
+    apply_topics_step(&target).unwrap();
+    assert!(has_call(
+        &log,
+        "POST",
+        "/repos/owner/repo/branches/main/protection/required_signatures"
+    ));
+    assert!(has_call(&log, "PUT", "/repos/owner/repo/topics"));
 }
 
 // ── apply_develop_branch_step ─────────────────────────────────────
@@ -627,7 +721,7 @@ fn run_apply_errors_without_token() {
     let prev_home = std::env::var_os("HOME");
     std::env::set_var("HOME", home.path());
 
-    let result = run_apply(Some("owner/repo"), false, None, vec![], false);
+    let result = run_apply(Some("owner/repo"), false, None, vec![], false, false);
 
     match prev_token {
         Some(value) => std::env::set_var("GITHUB_TOKEN", value),
@@ -647,6 +741,7 @@ fn apply_changes_errors_when_prompt_unavailable() {
         false,
         Flow::Gitflow,
         &[],
+        false,
         false
     )
     .is_err());
@@ -664,6 +759,7 @@ fn apply_changes_dry_run_makes_no_requests() {
         true,
         Flow::Trunk,
         &[],
+        false,
         false,
     )
     .unwrap();
@@ -683,6 +779,7 @@ fn apply_confirmed_aborts_when_declined() {
         false,
         Flow::Gitflow,
         false,
+        false,
     )
     .unwrap();
     assert!(snapshot(&log).is_empty());
@@ -699,6 +796,7 @@ fn apply_confirmed_propagates_step_error() {
         &[],
         true,
         Flow::Gitflow,
+        false,
         false
     )
     .is_err());
@@ -717,6 +815,7 @@ fn run_apply_bad_team_fails_before_any_request() {
         None,
         vec!["backend:superuser".to_string()],
         true,
+        false,
     );
     let err = result.unwrap_err();
     let msg = err.to_string();
@@ -793,6 +892,7 @@ fn apply_changes_yes_applies_flag_teams_without_prompting() {
         Flow::Trunk,
         &flag_teams,
         true,
+        false,
     )
     .unwrap();
     assert!(has_call(
@@ -831,6 +931,7 @@ fn apply_changes_yes_dry_run_makes_no_requests() {
         Flow::Trunk,
         &flag_teams,
         true,
+        false,
     )
     .unwrap();
     assert!(snapshot(&log).is_empty());

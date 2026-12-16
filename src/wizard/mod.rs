@@ -42,6 +42,7 @@ pub struct WizardConfig {
     pub flow: Flow,
     pub license: Option<String>,
     pub create_labels: bool,
+    pub no_signed_commits: bool,
     pub team_access: Vec<teams::TeamAccess>,
 }
 
@@ -434,6 +435,7 @@ fn collect_config(
         flow,
         license,
         create_labels,
+        no_signed_commits: flags.no_signed_commits,
         team_access,
     })
 }
@@ -679,6 +681,7 @@ mod tests {
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access,
+            no_signed_commits: false,
         };
 
         assert_eq!(config.name, "my-repo");
@@ -704,6 +707,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
 
         assert!(!config.is_org);
@@ -736,6 +740,7 @@ mod tests {
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access,
+            no_signed_commits: false,
         };
 
         // 1: create repo
@@ -767,6 +772,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
 
         // 1: create repo
@@ -797,6 +803,7 @@ mod tests {
             license: Some("Apache-2.0".to_string()),
             create_labels: true,
             team_access,
+            no_signed_commits: false,
         };
 
         let secret_specs = vec![
@@ -868,6 +875,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         // 1: create repo
         // 3: protect main
@@ -891,6 +899,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         // 1: create repo
         // 3: create develop
@@ -916,6 +925,7 @@ mod tests {
             license: None,
             create_labels: true,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let steps = count_steps(&config, &[]);
         assert_eq!(steps, 4);
@@ -936,6 +946,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let steps = count_steps(&config, &[]);
         assert_eq!(steps, 4);
@@ -956,6 +967,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let secrets = vec![templates::SecretSpec {
             name: "KEY".to_string(),
@@ -986,6 +998,7 @@ mod tests {
                     permission: "push".to_string(),
                 })
                 .collect(),
+            no_signed_commits: false,
         };
         let steps = count_steps(&config, &[]);
         assert_eq!(steps, 8);
@@ -1006,6 +1019,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let secrets: Vec<templates::SecretSpec> = (0..3)
             .map(|i| templates::SecretSpec {
@@ -1051,6 +1065,7 @@ mod tests {
                 team_slug: "t".to_string(),
                 permission: "push".to_string(),
             }],
+            no_signed_commits: false,
         };
         assert_eq!(config.name, "repo");
         assert_eq!(config.description, "test");
@@ -1081,6 +1096,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         assert!(config.name.is_empty());
         assert!(config.topics.is_empty());
@@ -1108,6 +1124,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let steps = count_steps(&config, &[]);
         // create repo + create develop + protect develop + protect main + security = 5
@@ -1129,6 +1146,7 @@ mod tests {
             license: None,
             create_labels: true,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let secrets = vec![templates::SecretSpec {
             name: "K".to_string(),
@@ -1160,6 +1178,7 @@ mod tests {
                     permission: "push".to_string(),
                 })
                 .collect(),
+            no_signed_commits: false,
         };
         let secrets = vec![
             templates::SecretSpec {
@@ -1194,6 +1213,7 @@ mod tests {
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
         };
         let mut gitflow = base();
         gitflow.flow = Flow::Gitflow;

@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use crate::github::{
-    branches, client::GithubClient, contents, labels, repo, secrets, security, teams,
+    branches, client::GithubClient, contents, labels, repo, secrets, security, signing, teams,
 };
 use crate::templates;
 
@@ -238,9 +238,25 @@ fn apply_wizard_protections_step(
         .collect();
     let required_contexts = crate::checks::derive_required_contexts(&workflow_sources);
 
-    protect_branch(progress, client, c, &c.default_branch, &required_contexts)?;
-    if c.flow == Flow::Gitflow {
-        protect_branch(progress, client, c, "develop", &required_contexts)?;
+    // Signed commits stay on the long-lived branches only (`main`, plus
+    // `develop` under gitflow): feature branches are excluded because
+    // headless loop committers may have no usable signing key. A branch
+    // whose protection was skipped or failed gets no signing requirement.
+    if protect_branch(progress, client, c, &c.default_branch, &required_contexts)?
+        && c.default_branch == "main"
+    {
+        signing::ensure_signed_commits(
+            client,
+            &c.owner,
+            &c.name,
+            &c.default_branch,
+            c.no_signed_commits,
+        );
+    }
+    if c.flow == Flow::Gitflow
+        && protect_branch(progress, client, c, "develop", &required_contexts)?
+    {
+        signing::ensure_signed_commits(client, &c.owner, &c.name, "develop", c.no_signed_commits);
     }
     Ok(())
 }
@@ -248,14 +264,17 @@ fn apply_wizard_protections_step(
 /// Protect one branch. A 403 means the account's plan has no branch protection
 /// for this repo (a private repo on a free plan): the wizard says so and goes on
 /// to labels, topics, teams and secrets instead of leaving the repo half set up.
-/// Any other error still stops the wizard.
+/// Any other error still stops the wizard. Returns whether the protection was
+/// actually applied (a dry run or a skipped branch reports `false` so the
+/// caller adds no signing requirement on top of nothing).
 fn protect_branch(
     progress: &mut StepCounter,
     client: &GithubClient,
     c: &WizardConfig,
     branch: &str,
     required_contexts: &[String],
-) -> Result<()> {
+) -> Result<bool> {
+    let dry_run = progress.dry_run;
     let result = progress.run(&format!("apply branch protection ({branch})"), || {
         branches::apply_branch_protection(client, &c.owner, &c.name, branch, required_contexts)
     });
@@ -266,9 +285,10 @@ fn protect_branch(
             println!(
                 "      Protect {branch} by hand if the plan changes, or make the repo public."
             );
-            Ok(())
+            Ok(false)
         }
-        other => other,
+        Err(e) => Err(e),
+        Ok(()) => Ok(!dry_run),
     }
 }
 

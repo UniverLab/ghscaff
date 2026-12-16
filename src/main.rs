@@ -89,6 +89,10 @@ enum Command {
         /// Skip creating the standard labels (default: labels are created)
         #[arg(long)]
         no_labels: bool,
+        /// Skip requiring verified signed commits on the long-lived
+        /// branches (default: signed commits are enforced)
+        #[arg(long)]
+        no_signed_commits: bool,
         /// Team access as SLUG:PERMISSION (pull, triage, push, admin);
         /// repeatable. Replaces the team-selection prompts (org owners only).
         #[arg(long = "team")]
@@ -109,6 +113,10 @@ enum Command {
         /// repeatable. Replaces the team-selection prompts.
         #[arg(long = "team")]
         team: Vec<String>,
+        /// Skip requiring verified signed commits on the long-lived
+        /// branches (default: signed commits are enforced)
+        #[arg(long)]
+        no_signed_commits: bool,
     },
     /// Reconfigure ghscaff credentials (wipes vault and starts fresh)
     Config,
@@ -167,6 +175,7 @@ fn main() -> Result<()> {
             template,
             license,
             no_labels,
+            no_signed_commits,
             team,
             ..
         }) => wizard::run(
@@ -181,6 +190,7 @@ fn main() -> Result<()> {
                 template,
                 license,
                 no_labels,
+                no_signed_commits,
                 team,
             },
             cli.yes,
@@ -190,7 +200,15 @@ fn main() -> Result<()> {
             dry_run,
             flow,
             team,
-        }) => apply::run_apply(repo.as_deref(), dry_run, flow, team, cli.yes),
+            no_signed_commits,
+        }) => apply::run_apply(
+            repo.as_deref(),
+            dry_run,
+            flow,
+            team,
+            cli.yes,
+            no_signed_commits,
+        ),
         Some(Command::Config) => run_config(),
         Some(Command::Doctor { repo }) => doctor::run_doctor(repo.as_deref()),
         Some(Command::Update { .. }) => unreachable!("ghscaff update is handled above"),

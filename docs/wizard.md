@@ -32,6 +32,12 @@ Ghscaff then performs the full setup automatically:
   to `main` (and `develop` under gitflow only), with required status checks
   automatically derived from the CI workflow. Under trunk-based flow no
   `develop` branch is created or protected.
+- Requires verified signed commits on `main` (and `develop` under gitflow
+  only) right after branch protection succeeds — never on feature
+  branches, because headless loop committers may have no usable signing
+  key, while GitHub already signs squash merges. A `403` prints
+  `⚠ Signed commits requirement skipped (403 Forbidden)` and setup
+  continues. Pass `--no-signed-commits` to skip this.
 - Enables the [security features](apply-mode.md#security) — vulnerability
   alerts, automated security fixes, secret scanning (+ push protection on
   public repositories) and CodeQL default setup (when the repository has

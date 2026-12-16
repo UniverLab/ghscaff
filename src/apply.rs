@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::process::Command;
 
 use crate::flow::{self, Flow};
-use crate::github::{client::GithubClient, labels, repo, secrets, teams};
+use crate::github::{client::GithubClient, labels, repo, secrets, signing, teams};
 use secrets_detect::detect_template_secrets;
 
 #[allow(dead_code)]
@@ -410,7 +410,7 @@ fn apply_labels_step(target: &ApplyTarget) -> Result<()> {
 /// Required contexts are derived from the repo's live workflow files, never
 /// hardcoded, so a renamed job can't leave a required check pointing at a
 /// name nothing will ever report.
-fn apply_branch_protection_step(target: &ApplyTarget) -> Result<()> {
+fn apply_branch_protection_step(target: &ApplyTarget, no_signed_commits: bool) -> Result<()> {
     let workflow_files = crate::github::contents::fetch_workflow_sources(
         &target.client,
         &target.owner,
@@ -429,7 +429,19 @@ fn apply_branch_protection_step(target: &ApplyTarget) -> Result<()> {
         "main",
         &required_contexts,
     ) {
-        Ok(()) => println!("  ✓ Branch protection applied"),
+        Ok(()) => {
+            println!("  ✓ Branch protection applied");
+            // Signed commits stay on the long-lived branches only: feature
+            // branches are excluded because headless loop committers may
+            // have no usable signing key.
+            signing::ensure_signed_commits(
+                &target.client,
+                &target.owner,
+                &target.repo_name,
+                "main",
+                no_signed_commits,
+            );
+        }
         Err(e) => {
             let msg = format!("{e:#}");
             if msg.contains("403") {
@@ -579,12 +591,21 @@ pub fn run_apply(
     flow_override: Option<Flow>,
     team_flags: Vec<String>,
     yes: bool,
+    no_signed_commits: bool,
 ) -> Result<()> {
     // Fail fast — a bad --team never reaches the token or any API call.
     let flag_teams = crate::wizard::flags::parse_teams(&team_flags)?;
     let target = ApplyTarget::resolve(repo_arg)?;
     let (ctx, flow) = print_apply_preview(&target, flow_override, yes)?;
-    apply_changes(&target, &ctx, dry_run, flow, &flag_teams, yes)
+    apply_changes(
+        &target,
+        &ctx,
+        dry_run,
+        flow,
+        &flag_teams,
+        yes,
+        no_signed_commits,
+    )
 }
 
 /// Team source for apply: `--team` flags replace the team-selection
@@ -616,6 +637,7 @@ fn apply_changes(
     flow: Flow,
     flag_teams: &[teams::TeamAccess],
     yes: bool,
+    no_signed_commits: bool,
 ) -> Result<()> {
     if dry_run {
         println!();
@@ -624,7 +646,7 @@ fn apply_changes(
     }
 
     if yes {
-        return apply_confirmed(target, ctx, flag_teams, true, flow, yes);
+        return apply_confirmed(target, ctx, flag_teams, true, flow, yes, no_signed_commits);
     }
 
     println!();
@@ -635,7 +657,15 @@ fn apply_changes(
         .with_default(true)
         .prompt()?;
 
-    apply_confirmed(target, ctx, &selected_teams, confirmed, flow, yes)
+    apply_confirmed(
+        target,
+        ctx,
+        &selected_teams,
+        confirmed,
+        flow,
+        yes,
+        no_signed_commits,
+    )
 }
 
 /// Run every apply step once the user confirmed; a declined confirmation
@@ -647,6 +677,7 @@ fn apply_confirmed(
     confirmed: bool,
     flow: Flow,
     yes: bool,
+    no_signed_commits: bool,
 ) -> Result<()> {
     if !confirmed {
         println!("  Aborted.");
@@ -657,7 +688,7 @@ fn apply_confirmed(
     println!();
     println!("  Applying changes...");
     apply_labels_step(target)?;
-    apply_branch_protection_step(target)?;
+    apply_branch_protection_step(target, no_signed_commits)?;
     crate::github::security::ensure_all(&target.client, &target.owner, &target.repo_name, false)?;
     apply_develop_branch_step(target, ctx, flow)?;
     apply_topics_step(target)?;

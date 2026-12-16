@@ -221,6 +221,7 @@ Then **automatically**:
 - Creates the repository
 - Commits all boilerplate files in a single atomic commit (`chore: init repository`)
 - Applies branch protection to main (and develop under gitflow only), with required status checks automatically derived from the CI workflow. Under trunk-based flow no `develop` branch is created or protected
+- Requires verified signed commits on main (and develop under gitflow only) — never on feature branches, since headless loop committers may have no usable signing key while GitHub already signs squash merges. `doctor` warns when the branch or your account (no SSH signing key registered) is not ready for this
 - Adds selected teams with their assigned permissions
 - Enforces standard labels (creates missing, updates changed, removes non-standard)
 - Configures required GitHub Actions secrets (from vault, env, or interactive prompt)
@@ -244,6 +245,7 @@ Applies:
 - ✅ Atomic single commit with all boilerplate files (no individual file commits)
 - ✅ Labels enforced (creates missing, updates changed, **removes non-standard**)
 - ✅ Branch protection on `main` (and `develop` under gitflow only)
+- ✅ Signed commits required on `main` (`--no-signed-commits` skips this)
 - ✅ Topics (merges with existing)
 - ✅ GitHub Actions secrets (from vault, env, or interactive prompt)
 - ✅ CI/CD workflows (included in boilerplate)
@@ -309,6 +311,11 @@ When enabled, applies to the default branch:
 - ✅ Require status checks to pass — **automatically derived from the CI workflow** ghscaff commits
 - ✅ Dismiss stale reviews
 - ✅ Disallow force-push
+- ✅ Require verified signed commits — on `main` (and `develop` under
+  gitflow only); never on feature branches, since headless loop
+  committers may have no usable signing key while GitHub already signs
+  squash merges. `ghscaff doctor` warns when the branch has no signature
+  requirement or your account has no SSH signing key registered.
 
 ### Status Check Derivation
 

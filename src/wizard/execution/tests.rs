@@ -53,6 +53,7 @@ fn minimal_config() -> WizardConfig {
         flow: Flow::Trunk,
         license: None,
         create_labels: false,
+        no_signed_commits: false,
         team_access: vec![],
     }
 }
@@ -407,6 +408,144 @@ fn apply_wizard_protections_step_propagates_error() {
         "PUT",
         "/repos/owner/repo/branches/main/protection"
     ));
+}
+
+fn signing_handler(signing_status: u16) -> impl Fn(&str, &str) -> (u16, String) {
+    move |method, path| {
+        if method == "GET" && path.contains("/git/ref/heads/") {
+            (200, ref_json())
+        } else if method == "PUT" && path.contains("/protection") {
+            (200, "{}".to_string())
+        } else if method == "POST" && path.contains("/required_signatures") {
+            (signing_status, "{}".to_string())
+        } else {
+            not_found()
+        }
+    }
+}
+
+fn has_post(log: &CallLog, path_part: &str) -> bool {
+    snapshot(log)
+        .iter()
+        .any(|(m, p)| m == "POST" && p.contains(path_part))
+}
+
+#[test]
+fn apply_wizard_protections_step_posts_signing_for_main_and_develop() {
+    let (url, log) = start_recording_mock_server(signing_handler(200));
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.flow = Flow::Gitflow;
+    let files = workflow_files();
+    let mut progress = StepCounter::new(4, false);
+    apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
+    assert!(
+        has_post(
+            &log,
+            "/repos/owner/repo/branches/main/protection/required_signatures"
+        ),
+        "signing POST for main: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        has_post(
+            &log,
+            "/repos/owner/repo/branches/develop/protection/required_signatures"
+        ),
+        "signing POST for develop: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_wizard_protections_step_trunk_never_signs_develop() {
+    let (url, log) = start_recording_mock_server(signing_handler(200));
+    let client = mock_client(&url);
+    let config = minimal_config();
+    assert_eq!(config.flow, Flow::Trunk);
+    let files = workflow_files();
+    let mut progress = StepCounter::new(2, false);
+    apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
+    assert!(
+        has_post(
+            &log,
+            "/repos/owner/repo/branches/main/protection/required_signatures"
+        ),
+        "signing POST for main: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        !snapshot(&log).iter().any(|(_, p)| p.contains("develop")),
+        "trunk-based flow must not touch develop: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_wizard_protections_step_flag_sends_nothing() {
+    let (url, log) = start_recording_mock_server(signing_handler(200));
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.flow = Flow::Gitflow;
+    config.no_signed_commits = true;
+    let files = workflow_files();
+    let mut progress = StepCounter::new(4, false);
+    apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("required_signatures")),
+        "no signing request with --no-signed-commits: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/main/protection"),
+        "main protection still applies with --no-signed-commits: {:?}",
+        snapshot(&log)
+    );
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/develop/protection"),
+        "develop protection still applies with --no-signed-commits: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_wizard_protections_step_signing_forbidden_still_protects_develop() {
+    let (url, log) = start_recording_mock_server(signing_handler(403));
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.flow = Flow::Gitflow;
+    let files = workflow_files();
+    let mut progress = StepCounter::new(4, false);
+    apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
+    assert!(has_post(
+        &log,
+        "/repos/owner/repo/branches/main/protection/required_signatures"
+    ));
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/develop/protection"),
+        "develop protection still runs after a signing 403: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_wizard_protections_step_skipped_protection_sends_no_signing() {
+    let (url, log) = start_recording_mock_server(protections_handler(403));
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.flow = Flow::Gitflow;
+    let files = workflow_files();
+    let mut progress = StepCounter::new(4, false);
+    apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
+    assert!(
+        !snapshot(&log)
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("required_signatures")),
+        "no signing request when protection was skipped: {:?}",
+        snapshot(&log)
+    );
 }
 
 // ── sync_wizard_labels_step ───────────────────────────────────────

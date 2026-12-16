@@ -1,9 +1,6 @@
 use crate::github::client::GithubClient;
 
-/// `Ok` is reserved for later specs' checks; only `Warn` is constructed
-/// today, hence the allowance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum Level {
     Ok,
     Warn,
@@ -30,14 +27,63 @@ fn off_findings(
         .collect()
 }
 
+/// Warn when the default branch does not require signed commits. A 404
+/// (no protection at all) counts as not required; any other error is
+/// swallowed so hygiene never changes the exit code.
+fn signed_commits_finding(
+    client: &GithubClient,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<Finding> {
+    match crate::github::signing::signed_commits_required(client, owner, repo, branch) {
+        Ok(false) => Some(Finding {
+            level: Level::Warn,
+            message: format!(
+                "signed commits are not required on {branch} (ghscaff apply enables it)"
+            ),
+        }),
+        Ok(true) | Err(_) => None,
+    }
+}
+
+/// Warn when the account cannot satisfy a signed-commit rule: no SSH
+/// signing key is registered, or the token cannot even list them (a 403
+/// or 404 means the `admin:ssh_signing_key` scope is missing). A
+/// registered key is an `Ok` finding. Anything else is swallowed so
+/// hygiene never changes the exit code.
+fn signing_key_finding(client: &GithubClient) -> Option<Finding> {
+    match client.get::<Vec<serde_json::Value>>("/user/ssh_signing_keys") {
+        Ok(keys) if !keys.is_empty() => Some(Finding {
+            level: Level::Ok,
+            message: "SSH signing key registered on your GitHub account".to_string(),
+        }),
+        Ok(_) => Some(Finding {
+            level: Level::Warn,
+            message: "no SSH signing key is registered on your GitHub account, so signed-commit rules will reject your commits; register one with gitkit sign setup".to_string(),
+        }),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if msg.contains("403") || msg.contains("404") {
+                Some(Finding {
+                    level: Level::Warn,
+                    message: "cannot list your signing keys (token lacks the admin:ssh_signing_key scope)".to_string(),
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// First hygiene checks: one `Warn` per applicable-but-off security
-/// feature. Never fails: unreadable state yields no findings so hygiene
-/// can never change the exit code.
+/// feature, plus the signed-commit checks. Never fails: unreadable state
+/// yields no findings so hygiene can never change the exit code.
 pub(crate) fn run_hygiene_checks(
     client: &GithubClient,
     owner: &str,
     repo: &str,
-    _branch: &str,
+    branch: &str,
 ) -> Vec<Finding> {
     let state = match crate::github::security::security_state(client, owner, repo) {
         Ok(s) => s,
@@ -51,7 +97,10 @@ pub(crate) fn run_hygiene_checks(
         Ok(l) => l,
         Err(_) => return Vec::new(),
     };
-    off_findings(&state, public, &languages)
+    let mut findings = off_findings(&state, public, &languages);
+    findings.extend(signed_commits_finding(client, owner, repo, branch));
+    findings.extend(signing_key_finding(client));
+    findings
 }
 
 #[cfg(test)]
@@ -87,15 +136,19 @@ mod tests {
         let (url, _log) = start_recording_mock_server(all_off_handler);
         let client = mock_client(&url);
         let findings = run_hygiene_checks(&client, "o", "r", "main");
-        assert_eq!(findings.len(), 5);
+        assert_eq!(findings.len(), 6);
         for f in &findings {
             assert_eq!(f.level, Level::Warn);
-            assert!(f.message.ends_with(" is off (ghscaff apply enables it)"));
         }
+        assert!(
+            findings.iter().any(|f| f.message
+                == "signed commits are not required on main (ghscaff apply enables it)"),
+            "missing signed-commits warning: {findings:?}"
+        );
     }
 
     #[test]
-    fn hygiene_stays_quiet_when_everything_is_on() {
+    fn hygiene_reports_key_ok_when_everything_is_on() {
         let (url, _log) = start_recording_mock_server(|method, path| {
             if method == "GET" && path.ends_with("/vulnerability-alerts") {
                 return (204, String::new());
@@ -109,6 +162,12 @@ mod tests {
             if method == "GET" && path.ends_with("/code-scanning/default-setup") {
                 return (200, r#"{"state":"configured"}"#.to_string());
             }
+            if method == "GET" && path.ends_with("/protection/required_signatures") {
+                return (200, r#"{"enabled":true}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/user/ssh_signing_keys") {
+                return (200, r#"[{"id":1}]"#.to_string());
+            }
             if method == "GET" {
                 return (
                     200,
@@ -120,7 +179,12 @@ mod tests {
         });
         let client = mock_client(&url);
         let findings = run_hygiene_checks(&client, "o", "r", "main");
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].level, Level::Ok);
+        assert_eq!(
+            findings[0].message,
+            "SSH signing key registered on your GitHub account"
+        );
     }
 
     #[test]
@@ -132,6 +196,69 @@ mod tests {
         assert!(
             findings.iter().all(|f| f.level == Level::Warn),
             "off features must report Warn (never Ok): {findings:?}"
+        );
+    }
+
+    fn keys_handler(keys_status: u16, keys_body: &str) -> impl Fn(&str, &str) -> (u16, String) {
+        let keys_body = keys_body.to_string();
+        move |method, path| {
+            if method == "GET" && path.ends_with("/user/ssh_signing_keys") {
+                return (keys_status, keys_body.clone());
+            }
+            all_off_handler(method, path)
+        }
+    }
+
+    #[test]
+    fn hygiene_warns_when_no_signing_key_is_registered() {
+        let (url, _log) = start_recording_mock_server(keys_handler(200, "[]"));
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        let key_finding = findings
+            .iter()
+            .find(|f| f.message.contains("no SSH signing key"))
+            .expect("missing empty-keys warning: {findings:?}");
+        assert_eq!(key_finding.level, Level::Warn);
+        assert_eq!(
+            key_finding.message,
+            "no SSH signing key is registered on your GitHub account, so signed-commit rules will reject your commits; register one with gitkit sign setup"
+        );
+    }
+
+    #[test]
+    fn hygiene_warns_when_signing_keys_are_unlistable() {
+        for status in [403, 404] {
+            let (url, _log) =
+                start_recording_mock_server(keys_handler(status, r#"{"message":"x"}"#));
+            let client = mock_client(&url);
+            let findings = run_hygiene_checks(&client, "o", "r", "main");
+            let key_finding = findings
+                .iter()
+                .find(|f| f.message.contains("cannot list your signing keys"))
+                .expect("missing scope warning for {status}: {findings:?}");
+            assert_eq!(key_finding.level, Level::Warn);
+            assert_eq!(
+                key_finding.message,
+                "cannot list your signing keys (token lacks the admin:ssh_signing_key scope)"
+            );
+        }
+    }
+
+    #[test]
+    fn hygiene_stays_silent_on_signing_when_required() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/protection/required_signatures") {
+                return (200, r#"{"enabled":true}"#.to_string());
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings
+                .iter()
+                .all(|f| !f.message.contains("signed commits are not required")),
+            "no signed-commits warning when required: {findings:?}"
         );
     }
 }

@@ -678,4 +678,101 @@ mod tests {
         );
         run_doctor_with_client(&client, "o", "r", "main").unwrap();
     }
+
+    fn signing_lines_handler(
+        signing_enabled: bool,
+        keys_status: u16,
+        keys_body: &str,
+    ) -> impl Fn(&str, &str) -> (u16, String) {
+        let keys_body = keys_body.to_string();
+        move |method, path| {
+            if method == "GET" && path.ends_with("/vulnerability-alerts") {
+                return (204, String::new());
+            }
+            if method == "GET" && path.ends_with("/automated-security-fixes") {
+                return (200, r#"{"enabled":true}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/languages") {
+                return (200, r#"{"Rust":5}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+                return (200, r#"{"state":"configured"}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/protection/required_signatures") {
+                let body = if signing_enabled {
+                    r#"{"enabled":true}"#
+                } else {
+                    r#"{"enabled":false}"#
+                };
+                return (200, body.to_string());
+            }
+            if method == "GET" && path.ends_with("/user/ssh_signing_keys") {
+                return (keys_status, keys_body.clone());
+            }
+            if method == "GET" {
+                return (
+                    200,
+                    r#"{"full_name":"o/r","html_url":"https://example.com/o/r","default_branch":"main","private":false,"security_and_analysis":{"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"enabled"}}}"#
+                        .to_string(),
+                );
+            }
+            (200, r#"{}"#.to_string())
+        }
+    }
+
+    #[test]
+    fn hygiene_section_warns_when_signed_commits_not_required() {
+        let (url, _) =
+            start_recording_mock_server(signing_lines_handler(false, 200, r#"[{"id":1}]"#));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(
+                &"  ⚠ signed commits are not required on main (ghscaff apply enables it)"
+                    .to_string()
+            ),
+            "got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_section_warns_when_no_signing_key_registered() {
+        let (url, _) = start_recording_mock_server(signing_lines_handler(true, 200, "[]"));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(
+                &"  ⚠ no SSH signing key is registered on your GitHub account, so signed-commit rules will reject your commits; register one with gitkit sign setup"
+                    .to_string()
+            ),
+            "got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_section_warns_when_signing_keys_unlistable() {
+        let (url, _) =
+            start_recording_mock_server(signing_lines_handler(true, 403, r#"{"message":"x"}"#));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(
+                &"  ⚠ cannot list your signing keys (token lacks the admin:ssh_signing_key scope)"
+                    .to_string()
+            ),
+            "got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_section_confirms_registered_signing_key() {
+        let (url, _) =
+            start_recording_mock_server(signing_lines_handler(true, 200, r#"[{"id":1}]"#));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(&"  ✓ SSH signing key registered on your GitHub account".to_string()),
+            "got {lines:?}"
+        );
+    }
 }

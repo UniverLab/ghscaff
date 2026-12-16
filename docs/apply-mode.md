@@ -23,6 +23,9 @@ ghscaff apply
 - ✅ Labels enforced — creates missing, updates changed, **removes
   non-standard**.
 - ✅ Branch protection on `main`, with required status checks automatically derived from the CI workflow.
+- ✅ Signed commits required on `main` (verified signatures). A `403`
+  prints `⚠ Signed commits requirement skipped (403 Forbidden)` and
+  the run continues. Pass `--no-signed-commits` to skip this.
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
   Only asked for when a workflow file uses `secrets.<NAME>`; marker files
@@ -74,10 +77,17 @@ ghscaff doctor owner/repo
 
 `doctor` also prints a **Repository hygiene** section listing every
 applicable security feature that is off
-(`⚠ <feature> is off (ghscaff apply enables it)`); when nothing is
-off it prints `✓ No hygiene issues found.`. Hygiene findings
-never change the exit code: `doctor` still exits non-zero only when a
-required status check can never be satisfied.
+(`⚠ <feature> is off (ghscaff apply enables it)`), plus two
+signed-commit checks: `⚠ signed commits are not required on <branch>
+(ghscaff apply enables it)` when the default branch has no signature
+requirement, and an account check — `⚠ no SSH signing key is
+registered on your GitHub account, so signed-commit rules will reject
+your commits; register one with gitkit sign setup` when no key is
+registered, or `⚠ cannot list your signing keys (token lacks the
+admin:ssh_signing_key scope)` when the token cannot list them. When
+nothing is off it prints `✓ No hygiene issues found.`. Hygiene
+findings never change the exit code: `doctor` still exits non-zero
+only when a required status check can never be satisfied.
 
 ## Previewing
 

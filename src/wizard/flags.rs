@@ -32,6 +32,7 @@ pub struct NewFlags {
     pub template: Option<String>,
     pub license: Option<String>,
     pub no_labels: bool,
+    pub no_signed_commits: bool,
     pub team: Vec<String>,
 }
 
@@ -176,6 +177,7 @@ pub fn build_config(
         flow,
         license,
         create_labels: !flags.no_labels,
+        no_signed_commits: flags.no_signed_commits,
         team_access,
     })
 }
@@ -229,6 +231,7 @@ mod tests {
             template: Some("rust".to_string()),
             license: Some("MIT".to_string()),
             no_labels: false,
+            no_signed_commits: false,
             team: vec!["backend:push".to_string(), "devops:pull".to_string()],
         }
     }
