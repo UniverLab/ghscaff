@@ -38,7 +38,7 @@ ghscaff apply
 
 ## Security
 
-After branch protection, apply enables four security features — each
+After branch protection, apply enables five security features — each
 only when it is currently off:
 
 - **Vulnerability alerts** and **automated security fixes** — always apply.
@@ -74,7 +74,8 @@ ghscaff doctor owner/repo
 
 `doctor` also prints a **Repository hygiene** section listing every
 applicable security feature that is off
-(`⚠ <feature> is off (ghscaff apply enables it)`). Hygiene findings
+(`⚠ <feature> is off (ghscaff apply enables it)`); when nothing is
+off it prints `✓ No hygiene issues found.`. Hygiene findings
 never change the exit code: `doctor` still exits non-zero only when a
 required status check can never be satisfied.
 
