@@ -223,9 +223,10 @@ Then **automatically**:
 - Commits all boilerplate files in a single atomic commit (`chore: init repository`)
 - Applies branch protection to main (and develop under gitflow only), with required status checks automatically derived from the CI workflow. Under trunk-based flow no `develop` branch is created or protected
 - Requires verified signed commits on main (and develop under gitflow only) — never on feature branches, since headless loop committers may have no usable signing key while GitHub already signs squash merges. `doctor` warns when the branch or your account (no SSH signing key registered) is not ready for this
+- Creates the `production` environment when a workflow deploys from it (`environment: production`), with you as required reviewer and a `main`-only policy
 - Adds selected teams with their assigned permissions
 - Enforces standard labels (creates missing, updates changed, removes non-standard)
-- Configures required GitHub Actions secrets (from vault, env, or interactive prompt)
+- Configures required GitHub Actions secrets (from vault, env, or interactive prompt — stored in `production` when a workflow uses `environment: production`)
 - Offers to enable the GitHub Sponsor button
 
 ---
@@ -248,8 +249,9 @@ Applies:
 - ✅ Branch protection on `main` (and `develop` under gitflow only)
 - ✅ Signed commits required on `main` (`--no-signed-commits` skips this)
 - ✅ Topics (merges with existing)
-- ✅ GitHub Actions secrets (from vault, env, or interactive prompt)
-- ✅ CI/CD workflows (included in boilerplate)
+- ✅ GitHub Actions secrets (from vault, env, or interactive prompt — stored in `production` when a workflow uses `environment: production`)
+- ✅ Production environment (created with you as required reviewer and a `main`-only policy, only when a workflow uses `environment: production`)
+- ✅ CI/CD workflows (included in the boilerplate)
 - ✅ `develop` branch (created if absent, gitflow only — trunk-based flow never creates it and leaves an existing one untouched; pass `--flow gitflow` to opt in)
 - ✅ Watch — subscribes you to the repository (`--no-watch` skips this)
 
