@@ -23,9 +23,12 @@ ghscaff apply
 - ✅ Labels enforced — creates missing, updates changed, **removes
   non-standard**.
 - ✅ Branch protection on `main`, with required status checks automatically derived from the CI workflow.
-- ✅ Signed commits required on `main` (verified signatures). A `403`
-  prints `⚠ Signed commits requirement skipped (403 Forbidden)` and
-  the run continues. Pass `--no-signed-commits` to skip this.
+- ✅ Signed commits required on `main` (verified signatures), applied
+  only after branch protection succeeds — never on feature branches,
+  since headless loop committers may have no usable signing key while
+  GitHub already signs squash merges. A `403` prints
+  `⚠ Signed commits requirement skipped (403 Forbidden)` and the run
+  continues. Pass `--no-signed-commits` to skip this.
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
   Only asked for when a workflow file uses `secrets.<NAME>`; marker files
