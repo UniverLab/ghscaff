@@ -11,6 +11,8 @@ use crate::templates;
 pub(crate) mod flags;
 pub use flags::NewFlags;
 
+pub(crate) mod license_choice;
+
 mod execution;
 use execution::execute;
 
@@ -323,8 +325,10 @@ fn resolve_flow(flow_override: Option<Flow>, yes: bool) -> Result<Flow> {
     flow::prompt_choice()
 }
 
-fn prompt_license_select() -> Result<Option<String>> {
-    let lic = Select::new("License:", vec!["MIT", "Apache-2.0", "GPL-3.0", "None"]).prompt()?;
+fn prompt_license_select(template: Option<&str>) -> Result<Option<String>> {
+    let lic = Select::new("License:", license_choice::LICENSE_OPTIONS.to_vec())
+        .with_starting_cursor(license_choice::default_license_index(template))
+        .prompt()?;
     Ok(if lic == "None" {
         None
     } else {
@@ -332,7 +336,7 @@ fn prompt_license_select() -> Result<Option<String>> {
     })
 }
 
-fn prompt_features() -> Result<(Option<String>, bool)> {
+fn prompt_features(template: Option<&str>) -> Result<(Option<String>, bool)> {
     let feature_items = vec!["LICENSE", "Standard labels"];
     let feature_defaults = vec![0usize, 1];
     let features = MultiSelect::new("Features:", feature_items.clone())
@@ -340,7 +344,7 @@ fn prompt_features() -> Result<(Option<String>, bool)> {
         .with_help_message("space select  enter confirm")
         .prompt()?;
     let license = if features.contains(&"LICENSE") {
-        prompt_license_select()?
+        prompt_license_select(template)?
     } else {
         None
     };
@@ -348,10 +352,17 @@ fn prompt_features() -> Result<(Option<String>, bool)> {
 }
 
 /// Resolve the license and labels. Under `--yes` the flags (or their
-/// defaults) decide; otherwise a given flag is never re-asked.
-fn resolve_features(flags: &NewFlags, yes: bool) -> Result<(Option<String>, bool)> {
+/// defaults) decide; otherwise a given flag is never re-asked. The
+/// template selects the default: `rust` preselects the dual license,
+/// every other template (and `none`) preselects `Apache-2.0`.
+fn resolve_features(
+    flags: &NewFlags,
+    yes: bool,
+    template: Option<&str>,
+) -> Result<(Option<String>, bool)> {
     if yes {
-        let license = match flags.license.as_deref().unwrap_or("MIT") {
+        let default = license_choice::default_license(template);
+        let license = match flags.license.as_deref().unwrap_or(default) {
             "none" => None,
             id if flags::VALID_LICENSES.contains(&id) => Some(id.to_string()),
             id => bail!(
@@ -362,7 +373,7 @@ fn resolve_features(flags: &NewFlags, yes: bool) -> Result<(Option<String>, bool
         return Ok((license, !flags.no_labels));
     }
     if flags.license.is_none() && !flags.no_labels {
-        return prompt_features();
+        return prompt_features(template);
     }
     let license = match &flags.license {
         Some(id) => match id.as_str() {
@@ -373,7 +384,7 @@ fn resolve_features(flags: &NewFlags, yes: bool) -> Result<(Option<String>, bool
                 flags::VALID_LICENSES.join(", ")
             ),
         },
-        None => prompt_license_select()?,
+        None => prompt_license_select(template)?,
     };
     let create_labels = if flags.no_labels {
         false
@@ -421,8 +432,8 @@ fn collect_config(
     };
     let flow = resolve_flow(flow_override, yes)?;
 
-    // Step 5 — Features
-    let (license, create_labels) = resolve_features(flags, yes)?;
+    // Step 5 — Features (the template picks the preselected license)
+    let (license, create_labels) = resolve_features(flags, yes, language.as_deref())?;
 
     Ok(WizardConfig {
         name,
@@ -1090,6 +1101,38 @@ mod tests {
     #[test]
     fn test_is_command_available_with_path_characters() {
         assert!(!is_command_available("/usr/bin/definitely-fake"));
+    }
+
+    #[test]
+    fn test_resolve_features_yes_defaults_follow_the_template() {
+        let flags = NewFlags::default();
+        let (rust_license, _) = resolve_features(&flags, true, Some("rust")).unwrap();
+        assert_eq!(rust_license, Some("MIT OR Apache-2.0".to_string()));
+        for template in [None, Some("none"), Some("python-module")] {
+            let (license, _) = resolve_features(&flags, true, template).unwrap();
+            assert_eq!(
+                license,
+                Some("Apache-2.0".to_string()),
+                "template {template:?} defaults to Apache-2.0"
+            );
+        }
+    }
+
+    #[test]
+    fn test_resolve_features_yes_accepts_explicit_licenses() {
+        for id in ["MIT OR Apache-2.0", "MIT", "Apache-2.0", "GPL-3.0"] {
+            let flags = NewFlags {
+                license: Some(id.to_string()),
+                ..NewFlags::default()
+            };
+            let (license, _) = resolve_features(&flags, true, Some("rust")).unwrap();
+            assert_eq!(license, Some(id.to_string()));
+        }
+        let flags = NewFlags {
+            license: Some("WTFPL".to_string()),
+            ..NewFlags::default()
+        };
+        assert!(resolve_features(&flags, true, Some("rust")).is_err());
     }
 
     #[test]

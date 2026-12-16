@@ -21,6 +21,18 @@ Running `ghscaff` (or `ghscaff new`) starts a conversational wizard with
 6. **Features** — LICENSE, standard labels.
 7. **Review & confirm** — verify all settings before creation.
 
+## License choices
+
+The **License:** prompt offers, in order, `MIT OR Apache-2.0`, `MIT`,
+`Apache-2.0`, `GPL-3.0`, and `None`. The preselected option depends on
+the template: `rust` preselects `MIT OR Apache-2.0`, every other
+template (and `none`) preselects `Apache-2.0`.
+
+The dual choice writes two files instead of `LICENSE`: `LICENSE-MIT`
+(the `mit` template text) and `LICENSE-APACHE` (the `apache-2.0`
+template text), each with the year and owner filled in. Every other
+choice writes a single `LICENSE` file as before.
+
 ## What happens after confirm
 
 Ghscaff then performs the full setup automatically:

@@ -48,7 +48,7 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 | `--visibility public\|private` | Repository visibility. Required under `--yes`. |
 | `--owner LOGIN` | The authenticated user or one of their organisations (default: the user). An unknown owner fails naming the valid logins. |
 | `--template LANGUAGE\|none` | Boilerplate language, or `none` for an empty repo (default: `none` under `--yes`). An unknown language fails listing the available ones. |
-| `--license ID\|none` | One of `MIT`, `Apache-2.0`, `GPL-3.0`, or `none` (default: `MIT` under `--yes`). |
+| `--license ID\|none` | One of `MIT OR Apache-2.0`, `MIT`, `Apache-2.0`, `GPL-3.0`, or `none` (default under `--yes`: `MIT OR Apache-2.0` with `--template rust`, `Apache-2.0` otherwise). |
 | `--no-labels` | Skip creating the standard labels (default: labels are created). |
 | `--no-signed-commits` | Skip requiring verified signed commits on the long-lived branches (default: signed commits are enforced on `main`, and on `develop` under gitflow). |
 | `--no-watch` | Skip subscribing you to the new repository (default: you are subscribed so issues and pull requests go seen). |
@@ -86,7 +86,8 @@ ghscaff new --yes --name demo --visibility private --template none --flow trunk
 ```
 
 Creates a private `demo` repo for the authenticated user with trunk-based
-flow, the MIT license and standard labels — no prompt is ever shown.
+flow, the Apache-2.0 license (the default for `--template none`) and
+standard labels — no prompt is ever shown.
 
 ## Environment
 

@@ -7,8 +7,8 @@ use crate::github::{
 use crate::templates;
 
 use super::{
-    count_steps, current_year, offer_gitkit_clone, offer_sponsor_button, prompt_secret_value,
-    WizardConfig,
+    count_steps, current_year, license_choice, offer_gitkit_clone, offer_sponsor_button,
+    prompt_secret_value, WizardConfig,
 };
 use crate::flow::Flow;
 
@@ -116,18 +116,23 @@ fn build_wizard_init_files(
 
     // LICENSE — full text from GitHub's license API, with copyright placeholders
     // filled in (owner + current year). MIT uses [year]/[fullname]; the Apache
-    // and GPL appendices use [yyyy]/[name of copyright owner].
+    // and GPL appendices use [yyyy]/[name of copyright owner]. The dual choice
+    // writes LICENSE-MIT + LICENSE-APACHE and no LICENSE.
     if let Some(lic) = &c.license {
         let year = current_year();
-        let license_text = repo::get_license_template(client, &lic.to_lowercase())?
-            .replace("[year]", &year)
-            .replace("[yyyy]", &year)
-            .replace("[fullname]", &c.owner)
-            .replace("[name of copyright owner]", &c.owner);
-        init_files.push(contents::TreeFile {
-            path: "LICENSE".into(),
-            content: license_text,
-        });
+        if lic == license_choice::DUAL_LICENSE {
+            init_files.extend(license_choice::dual_license_files(client, &c.owner, &year)?);
+        } else {
+            let license_text = license_choice::fill_placeholders(
+                &repo::get_license_template(client, &lic.to_lowercase())?,
+                &year,
+                &c.owner,
+            );
+            init_files.push(contents::TreeFile {
+                path: "LICENSE".into(),
+                content: license_text,
+            });
+        }
     }
 
     Ok(init_files)

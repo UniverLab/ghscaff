@@ -82,8 +82,9 @@ enum Command {
         /// under --yes, otherwise asked)
         #[arg(long)]
         template: Option<String>,
-        /// License id (MIT, Apache-2.0, GPL-3.0) or "none" (default: MIT
-        /// under --yes, otherwise asked)
+        /// License id (MIT OR Apache-2.0, MIT, Apache-2.0, GPL-3.0) or
+        /// "none" (default under --yes: MIT OR Apache-2.0 with
+        /// --template rust, Apache-2.0 otherwise; otherwise asked)
         #[arg(long)]
         license: Option<String>,
         /// Skip creating the standard labels (default: labels are created)

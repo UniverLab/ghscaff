@@ -17,9 +17,14 @@ Each language template includes:
   agentic block (see below).
 - **.github/workflows/ci.yml** — CI workflow with basic checks.
 - **.github/workflows/release.yml** — release workflow (runs on git tags; skipped when no license is chosen).
-- **LICENSE** — fetched from the API based on the license selected during the wizard.
+- **LICENSE** — fetched from the API based on the license selected during the wizard (`MIT OR Apache-2.0` writes `LICENSE-MIT` + `LICENSE-APACHE` instead of `LICENSE`).
 
 All files land in a single atomic `chore: init repository` commit.
+
+The **License:** prompt offers `MIT OR Apache-2.0`, `MIT`, `Apache-2.0`,
+`GPL-3.0`, and `None`. The `rust` template preselects `MIT OR
+Apache-2.0` (also the `--yes` default with `--template rust`); every
+other template, and `none`, preselects `Apache-2.0`.
 
 When the wizard's license choice is **None**, the scaffold is marked
 unpublishable: `Cargo.toml` gets `publish = false` instead of `license-file`,

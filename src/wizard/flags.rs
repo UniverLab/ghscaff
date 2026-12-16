@@ -12,13 +12,13 @@ use anyhow::{bail, Result};
 use crate::flow::Flow;
 use crate::github::teams::TeamAccess;
 
-use super::WizardConfig;
+use super::{license_choice, WizardConfig};
 
 /// Team permissions accepted by `--team` (the values of the team prompt).
 pub const VALID_PERMISSIONS: [&str; 4] = ["pull", "triage", "push", "admin"];
 
-/// License ids offered by the wizard.
-pub const VALID_LICENSES: [&str; 3] = ["MIT", "Apache-2.0", "GPL-3.0"];
+/// License ids offered by the wizard, in prompt order.
+pub const VALID_LICENSES: [&str; 4] = ["MIT OR Apache-2.0", "MIT", "Apache-2.0", "GPL-3.0"];
 
 /// Flag values for one `ghscaff new` run. `None` means "not given": prompt
 /// for it, unless `yes` is set (then fail with the missing-flag message).
@@ -129,8 +129,14 @@ fn resolve_language(flags: &NewFlags, ctx: &ConfigContext<'_>) -> Result<Option<
     )
 }
 
-fn resolve_license(flags: &NewFlags) -> Result<Option<String>> {
-    match flags.license.as_deref().unwrap_or("MIT") {
+/// The template picks the default: `rust` defaults to the dual license,
+/// every other template (and `none`) to `Apache-2.0`.
+fn resolve_license(flags: &NewFlags, template: Option<&str>) -> Result<Option<String>> {
+    match flags
+        .license
+        .as_deref()
+        .unwrap_or_else(|| license_choice::default_license(template))
+    {
         "none" => Ok(None),
         id if VALID_LICENSES.contains(&id) => Ok(Some(id.to_string())),
         id => bail!(
@@ -164,7 +170,7 @@ pub fn build_config(
     };
     let (owner, is_org) = resolve_owner(flags, ctx)?;
     let language = resolve_language(flags, ctx)?;
-    let license = resolve_license(flags)?;
+    let license = resolve_license(flags, flags.template.as_deref())?;
     let team_access = if is_org { teams } else { vec![] };
     Ok(WizardConfig {
         name,
@@ -330,9 +336,80 @@ mod tests {
         assert!(config.topics.is_empty());
         assert!(!config.private);
         assert_eq!(config.language, None);
-        assert_eq!(config.license, Some("MIT".to_string()));
+        assert_eq!(config.license, Some("Apache-2.0".to_string()));
         assert!(config.create_labels);
         assert_eq!(config.flow, Flow::Gitflow);
+    }
+
+    #[test]
+    fn build_config_defaults_to_dual_license_for_rust() {
+        let flags = NewFlags {
+            name: Some("demo".to_string()),
+            visibility: Some("public".to_string()),
+            template: Some("rust".to_string()),
+            ..NewFlags::default()
+        };
+        let orgs: Vec<String> = vec![];
+        let templates = vec!["rust".to_string()];
+        let config = build_config(
+            &flags,
+            true,
+            &org_ctx("user", &orgs, &templates),
+            Flow::Trunk,
+        )
+        .unwrap();
+        assert_eq!(config.language, Some("rust".to_string()));
+        assert_eq!(
+            config.license,
+            Some("MIT OR Apache-2.0".to_string()),
+            "rust defaults to the dual license"
+        );
+    }
+
+    #[test]
+    fn build_config_defaults_to_apache_for_non_rust_templates() {
+        let orgs: Vec<String> = vec![];
+        for template in [None, Some("none"), Some("python-module")] {
+            let flags = NewFlags {
+                name: Some("demo".to_string()),
+                visibility: Some("public".to_string()),
+                template: template.map(str::to_string),
+                ..NewFlags::default()
+            };
+            let templates = vec!["rust".to_string(), "python-module".to_string()];
+            let config = build_config(
+                &flags,
+                true,
+                &org_ctx("user", &orgs, &templates),
+                Flow::Trunk,
+            )
+            .unwrap();
+            assert_eq!(
+                config.license,
+                Some("Apache-2.0".to_string()),
+                "template {template:?} defaults to Apache-2.0"
+            );
+        }
+    }
+
+    #[test]
+    fn build_config_accepts_an_explicit_dual_license() {
+        let flags = NewFlags {
+            name: Some("demo".to_string()),
+            visibility: Some("public".to_string()),
+            license: Some("MIT OR Apache-2.0".to_string()),
+            ..NewFlags::default()
+        };
+        let orgs: Vec<String> = vec![];
+        let templates: Vec<String> = vec![];
+        let config = build_config(
+            &flags,
+            true,
+            &org_ctx("user", &orgs, &templates),
+            Flow::Trunk,
+        )
+        .unwrap();
+        assert_eq!(config.license, Some("MIT OR Apache-2.0".to_string()));
     }
 
     #[test]
@@ -477,7 +554,7 @@ mod tests {
         )
         .unwrap_err();
         let msg = err.to_string();
-        for valid in ["MIT", "Apache-2.0", "GPL-3.0", "none"] {
+        for valid in ["MIT OR Apache-2.0", "MIT", "Apache-2.0", "GPL-3.0", "none"] {
             assert!(msg.contains(valid), "lists {valid}: {msg}");
         }
     }

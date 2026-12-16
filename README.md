@@ -281,9 +281,14 @@ Each language template includes:
 - **.gitignore** — Language-specific (fetched from GitHub API)
 - **.github/workflows/ci.yml** — CI/CD workflow with basic checks
 - **.github/workflows/release.yml** — Release workflow (published on Git tags; omitted when no license is chosen)
-- **LICENSE** — Placeholder (user selects license type during wizard)
+- **LICENSE** — Placeholder (user selects license type during wizard; the `MIT OR Apache-2.0` choice writes `LICENSE-MIT` + `LICENSE-APACHE` instead)
 
 All files are merged into a single atomic `chore: init repository` commit.
+
+The **License:** prompt offers `MIT OR Apache-2.0`, `MIT`, `Apache-2.0`,
+`GPL-3.0`, and `None`. With the `rust` template the dual license is
+preselected (and is the `--yes` default); every other template
+preselects `Apache-2.0`.
 
 Choosing **None** for the license scaffolds an unpublishable project: a Rust
 crate gets `publish = false` instead of `license-file` in `Cargo.toml`, the CI

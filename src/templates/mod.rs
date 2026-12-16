@@ -21,10 +21,12 @@ fn module_name(name: &str) -> String {
 
 /// SPDX identifier rendered by the `{{license}}` placeholder. The wizard
 /// stores the choice as a display string; `GPL-3.0` is not an SPDX id, so it
-/// maps to `GPL-3.0-only`. `None` (no license chosen) renders empty.
+/// maps to `GPL-3.0-only`. The dual choice is already an SPDX expression and
+/// renders unchanged. `None` (no license chosen) renders empty.
 fn license_spdx_id(license: Option<&str>) -> &str {
     match license {
         Some("GPL-3.0") => "GPL-3.0-only",
+        Some("MIT OR Apache-2.0") => "MIT OR Apache-2.0",
         Some(other) => other,
         None => "",
     }
@@ -1623,12 +1625,34 @@ jobs:
         assert_eq!(license_spdx_id(Some("MIT")), "MIT");
         assert_eq!(license_spdx_id(Some("Apache-2.0")), "Apache-2.0");
         assert_eq!(license_spdx_id(Some("GPL-3.0")), "GPL-3.0-only");
+        assert_eq!(
+            license_spdx_id(Some("MIT OR Apache-2.0")),
+            "MIT OR Apache-2.0"
+        );
+    }
+
+    #[test]
+    fn dual_license_renders_into_cargo_toml() {
+        let (_dir, tmpl) = fixture(
+            "rust",
+            &[(
+                "Cargo.toml",
+                "license = \"{{license}}\"\nlicense-file = \"LICENSE\"\n",
+            )],
+        );
+        let files = tmpl.boilerplate_files("demo", "Demo", "octo", Some("MIT OR Apache-2.0"));
+        let cargo = find(&files, "Cargo.toml");
+        assert!(
+            cargo.contains("license = \"MIT OR Apache-2.0\""),
+            "Cargo.toml renders the dual SPDX expression: {cargo}"
+        );
     }
 
     #[test]
     fn is_rust_without_license_truth_table() {
         assert!(is_rust_without_license("rust", None));
         assert!(!is_rust_without_license("rust", Some("MIT")));
+        assert!(!is_rust_without_license("rust", Some("MIT OR Apache-2.0")));
         assert!(!is_rust_without_license("python-module", None));
         assert!(!is_rust_without_license("go", Some("MIT")));
     }
@@ -1804,6 +1828,17 @@ jobs:
             adjust_for_no_license("rust", "Cargo.toml", FIXTURE_CARGO_TOML.into(), Some("MIT"))
                 .as_deref(),
             Some(FIXTURE_CARGO_TOML)
+        );
+        assert_eq!(
+            adjust_for_no_license(
+                "rust",
+                "Cargo.toml",
+                FIXTURE_CARGO_TOML.into(),
+                Some("MIT OR Apache-2.0")
+            )
+            .as_deref(),
+            Some(FIXTURE_CARGO_TOML),
+            "the dual choice is a chosen license: files are untouched"
         );
         assert_eq!(
             adjust_for_no_license(

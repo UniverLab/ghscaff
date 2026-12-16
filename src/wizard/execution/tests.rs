@@ -110,6 +110,74 @@ fn build_wizard_init_files_includes_boilerplate() {
     assert!(files.iter().any(|f| f.path == ".gitignore"));
 }
 
+fn license_handler() -> impl Fn(&str, &str) -> (u16, String) {
+    move |method, path| {
+        if method == "GET" && path == "/licenses/mit" {
+            (
+                200,
+                r#"{"body":"MIT License\nCopyright (c) [year] [fullname]"}"#.to_string(),
+            )
+        } else if method == "GET" && path == "/licenses/apache-2.0" {
+            (
+                200,
+                r#"{"body":"Apache License\nCopyright [yyyy] [name of copyright owner]"}"#
+                    .to_string(),
+            )
+        } else {
+            not_found()
+        }
+    }
+}
+
+#[test]
+fn build_wizard_init_files_dual_license_writes_two_files() {
+    let (url, _) = start_recording_mock_server(license_handler());
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.license = Some("MIT OR Apache-2.0".to_string());
+    let files = build_wizard_init_files(&client, &config, None).unwrap();
+    assert_eq!(files.len(), 2, "dual choice writes exactly two files");
+    let mit = files
+        .iter()
+        .find(|f| f.path == "LICENSE-MIT")
+        .expect("LICENSE-MIT is written");
+    let apache = files
+        .iter()
+        .find(|f| f.path == "LICENSE-APACHE")
+        .expect("LICENSE-APACHE is written");
+    assert!(
+        !files.iter().any(|f| f.path == "LICENSE"),
+        "dual choice writes no LICENSE: {:?}",
+        files.iter().map(|f| &f.path).collect::<Vec<_>>()
+    );
+    assert!(
+        mit.content.contains("MIT License") && !mit.content.contains('['),
+        "placeholders are replaced in LICENSE-MIT: {}",
+        mit.content
+    );
+    assert!(
+        apache.content.contains("Apache License") && !apache.content.contains('['),
+        "placeholders are replaced in LICENSE-APACHE: {}",
+        apache.content
+    );
+}
+
+#[test]
+fn build_wizard_init_files_single_license_writes_one_license() {
+    let (url, _) = start_recording_mock_server(license_handler());
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.license = Some("MIT".to_string());
+    let files = build_wizard_init_files(&client, &config, None).unwrap();
+    assert_eq!(files.len(), 1, "MIT still writes exactly one file");
+    assert_eq!(files[0].path, "LICENSE");
+    assert!(
+        files[0].content.contains("MIT License") && !files[0].content.contains('['),
+        "placeholders are replaced in LICENSE: {}",
+        files[0].content
+    );
+}
+
 #[test]
 fn build_wizard_init_files_empty_without_template_or_license() {
     let (url, log) = start_recording_mock_server(|_, path| {
