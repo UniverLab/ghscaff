@@ -89,8 +89,8 @@ Available today: **Rust**. Python, Node.js and Java are planned.
 
 ## Branch protection
 
-When enabled, ghscaff applies to the default branch (and `develop` when
-present):
+When enabled, ghscaff applies to the default branch (and `develop`
+under gitflow only):
 
 - ✅ Require 1 approval before merging.
 - ✅ Require status checks to pass (automatically derived from the CI workflow).

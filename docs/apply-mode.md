@@ -22,7 +22,7 @@ ghscaff apply
   commits).
 - ✅ Labels enforced — creates missing, updates changed, **removes
   non-standard**.
-- ✅ Branch protection on `main` (and `develop` under gitflow only), with required status checks automatically derived from the CI workflow.
+- ✅ Branch protection on `main`, with required status checks automatically derived from the CI workflow.
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
 - ✅ Team access — optionally select teams and assign permissions interactively.
