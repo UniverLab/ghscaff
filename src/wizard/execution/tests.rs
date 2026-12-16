@@ -54,6 +54,7 @@ fn minimal_config() -> WizardConfig {
         license: None,
         create_labels: false,
         no_signed_commits: false,
+        no_watch: false,
         team_access: vec![],
     }
 }
@@ -829,6 +830,10 @@ fn execute_runs_end_to_end_against_mock() {
     let config = minimal_config();
     execute(&client, &config, false, "token", "", false).unwrap();
     assert!(has_call(&log, "POST", "/user/repos"));
+    // The Watch step is wired into execute: an unwatched repo is subscribed.
+    // (The mock 404s the subscription GET, so the PUT below 404s too and the
+    // run warns and continues instead of failing.)
+    assert!(has_call(&log, "PUT", "/repos/owner/repo/subscription"));
     assert!(has_call(
         &log,
         "PUT",
@@ -966,4 +971,73 @@ fn followups_enabled_truth_table() {
     assert!(!followups_enabled(false, false, false));
     assert!(!followups_enabled(true, false, false));
     assert!(!followups_enabled(false, true, true));
+}
+
+// ── ensure_watch_step ─────────────────────────────────────────────
+
+#[test]
+fn ensure_watch_step_subscribes_when_unwatched() {
+    let (url, log) = start_recording_mock_server(|method, _| {
+        if method == "GET" {
+            return (200, r#"{"subscribed":false,"ignored":false}"#.to_string());
+        }
+        (200, r#"{"subscribed":true,"ignored":false}"#.to_string())
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(2, false);
+    ensure_watch_step(&mut progress, &client, &config).unwrap();
+    assert!(has_call(&log, "PUT", "/repos/owner/repo/subscription"));
+}
+
+#[test]
+fn ensure_watch_step_sends_no_put_when_already_watched() {
+    let (url, log) = start_recording_mock_server(|_, _| {
+        (200, r#"{"subscribed":true,"ignored":false}"#.to_string())
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(2, false);
+    ensure_watch_step(&mut progress, &client, &config).unwrap();
+    assert_eq!(count_calls(&log, "PUT", "/subscription"), 0);
+}
+
+#[test]
+fn ensure_watch_step_warns_and_continues_on_403() {
+    let (url, log) = start_recording_mock_server(|method, _| {
+        if method == "GET" {
+            return (200, r#"{"subscribed":false,"ignored":false}"#.to_string());
+        }
+        (403, r#"{"message":"Forbidden"}"#.to_string())
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(2, false);
+    ensure_watch_step(&mut progress, &client, &config).unwrap();
+    assert!(has_call(&log, "PUT", "/subscription"));
+}
+
+#[test]
+fn ensure_watch_step_sends_nothing_with_no_watch() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected with --no-watch, got: {path}")
+    });
+    let client = mock_client(&url);
+    let mut config = minimal_config();
+    config.no_watch = true;
+    let mut progress = StepCounter::new(1, false);
+    ensure_watch_step(&mut progress, &client, &config).unwrap();
+    assert!(snapshot(&log).is_empty());
+}
+
+#[test]
+fn ensure_watch_step_dry_run_sends_nothing() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected for a dry run, got: {path}")
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(2, true);
+    ensure_watch_step(&mut progress, &client, &config).unwrap();
+    assert!(snapshot(&log).is_empty());
 }

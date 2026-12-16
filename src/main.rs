@@ -93,6 +93,10 @@ enum Command {
         /// branches (default: signed commits are enforced)
         #[arg(long)]
         no_signed_commits: bool,
+        /// Skip subscribing you to the new repository (default: you are
+        /// subscribed so issues and pull requests go seen)
+        #[arg(long)]
+        no_watch: bool,
         /// Team access as SLUG:PERMISSION (pull, triage, push, admin);
         /// repeatable. Replaces the team-selection prompts (org owners only).
         #[arg(long = "team")]
@@ -117,6 +121,10 @@ enum Command {
         /// branches (default: signed commits are enforced)
         #[arg(long)]
         no_signed_commits: bool,
+        /// Skip subscribing you to the repository (default: you are
+        /// subscribed so issues and pull requests go seen)
+        #[arg(long)]
+        no_watch: bool,
     },
     /// Reconfigure ghscaff credentials (wipes vault and starts fresh)
     Config,
@@ -176,6 +184,7 @@ fn main() -> Result<()> {
             license,
             no_labels,
             no_signed_commits,
+            no_watch,
             team,
             ..
         }) => wizard::run(
@@ -191,6 +200,7 @@ fn main() -> Result<()> {
                 license,
                 no_labels,
                 no_signed_commits,
+                no_watch,
                 team,
             },
             cli.yes,
@@ -201,6 +211,7 @@ fn main() -> Result<()> {
             flow,
             team,
             no_signed_commits,
+            no_watch,
         }) => apply::run_apply(
             repo.as_deref(),
             dry_run,
@@ -208,6 +219,7 @@ fn main() -> Result<()> {
             team,
             cli.yes,
             no_signed_commits,
+            no_watch,
         ),
         Some(Command::Config) => run_config(),
         Some(Command::Doctor { repo }) => doctor::run_doctor(repo.as_deref()),

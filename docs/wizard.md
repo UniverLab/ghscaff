@@ -26,6 +26,13 @@ Running `ghscaff` (or `ghscaff new`) starts a conversational wizard with
 Ghscaff then performs the full setup automatically:
 
 - Creates the repository.
+- Subscribes you to the repository (`✓ Watching <owner>/<repo>`, or
+  `✓ Already watching` when already subscribed) right after it exists —
+  GitHub does not subscribe you to a repository created inside an
+  organisation, so issues and pull requests there would otherwise go
+  unseen. A failure prints `⚠ Watch skipped (<status>)` and setup
+  continues. Pass `--no-watch` to skip this; `--dry-run` lists the step
+  without calling.
 - Commits all boilerplate files in a **single atomic commit**
   (`chore: init repository`) — no noisy per-file commits.
 - Applies [branch protection](templates-and-conventions.md#branch-protection)

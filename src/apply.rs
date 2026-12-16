@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::process::Command;
 
 use crate::flow::{self, Flow};
-use crate::github::{client::GithubClient, labels, repo, secrets, signing, teams};
+use crate::github::{client::GithubClient, labels, repo, secrets, signing, teams, watch};
 use secrets_detect::detect_template_secrets;
 
 #[allow(dead_code)]
@@ -229,6 +229,7 @@ struct ApplyTarget {
     owner: String,
     repo_name: String,
     passphrase: String,
+    no_watch: bool,
 }
 
 impl ApplyTarget {
@@ -248,6 +249,7 @@ impl ApplyTarget {
             owner,
             repo_name,
             passphrase,
+            no_watch: false,
         })
     }
 }
@@ -322,6 +324,13 @@ fn print_apply_preview(
     });
 
     crate::github::security::preview_line(&target.client, &target.owner, &target.repo_name);
+
+    if !target.no_watch {
+        println!(
+            "  ◆ Watch: would subscribe you to {}/{} (use --no-watch to skip)",
+            target.owner, target.repo_name
+        );
+    }
 
     Ok((ctx, flow))
 }
@@ -592,10 +601,12 @@ pub fn run_apply(
     team_flags: Vec<String>,
     yes: bool,
     no_signed_commits: bool,
+    no_watch: bool,
 ) -> Result<()> {
     // Fail fast — a bad --team never reaches the token or any API call.
     let flag_teams = crate::wizard::flags::parse_teams(&team_flags)?;
-    let target = ApplyTarget::resolve(repo_arg)?;
+    let mut target = ApplyTarget::resolve(repo_arg)?;
+    target.no_watch = no_watch;
     let (ctx, flow) = print_apply_preview(&target, flow_override, yes)?;
     apply_changes(
         &target,
@@ -694,6 +705,12 @@ fn apply_confirmed(
     apply_topics_step(target)?;
     apply_team_access_step(target, selected_teams)?;
     apply_missing_secrets_step(target, yes)?;
+    watch::ensure_watched(
+        &target.client,
+        &target.owner,
+        &target.repo_name,
+        target.no_watch,
+    );
 
     println!();
     println!("  Done!");

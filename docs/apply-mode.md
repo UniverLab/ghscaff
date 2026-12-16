@@ -41,6 +41,12 @@ ghscaff apply
 - ✅ Security — vulnerability alerts, automated security fixes, secret
   scanning (+ push protection) and CodeQL default setup, each enabled
   only when it is off (see [Security](#security)).
+- ✅ Watch — subscribes you to the repository as the last step
+  (`✓ Watching <owner>/<repo>`, or `✓ Already watching` when already
+  subscribed; an ignored subscription counts as not watched and is
+  replaced). A failure prints `⚠ Watch skipped (<status>)` and never
+  fails the run. Pass `--no-watch` to skip this; with `--dry-run` the
+  preview lists the step and nothing is subscribed.
 
 ## Security
 
@@ -87,8 +93,11 @@ requirement, and an account check — `⚠ no SSH signing key is
 registered on your GitHub account, so signed-commit rules will reject
 your commits; register one with gitkit sign setup` when no key is
 registered, or `⚠ cannot list your signing keys (token lacks the
-admin:ssh_signing_key scope)` when the token cannot list them. When
-nothing is off it prints `✓ No hygiene issues found.`. Hygiene
+admin:ssh_signing_key scope)` when the token cannot list them — plus a
+watch check: `⚠ you are not watching <owner>/<repo> (ghscaff apply
+subscribes you)` when you do not watch the repository, or `⚠ cannot
+read the watch state (<status>)` when the watch state is unreadable.
+When nothing is off it prints `✓ No hygiene issues found.`. Hygiene
 findings never change the exit code: `doctor` still exits non-zero
 only when a required status check can never be satisfied.
 

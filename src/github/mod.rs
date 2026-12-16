@@ -8,6 +8,7 @@ pub mod security;
 pub mod signing;
 pub mod sponsors;
 pub mod teams;
+pub mod watch;
 
 #[cfg(test)]
 pub mod test_utils;

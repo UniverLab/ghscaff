@@ -33,6 +33,7 @@ pub struct NewFlags {
     pub license: Option<String>,
     pub no_labels: bool,
     pub no_signed_commits: bool,
+    pub no_watch: bool,
     pub team: Vec<String>,
 }
 
@@ -178,6 +179,7 @@ pub fn build_config(
         license,
         create_labels: !flags.no_labels,
         no_signed_commits: flags.no_signed_commits,
+        no_watch: flags.no_watch,
         team_access,
     })
 }
@@ -232,6 +234,7 @@ mod tests {
             license: Some("MIT".to_string()),
             no_labels: false,
             no_signed_commits: false,
+            no_watch: false,
             team: vec!["backend:push".to_string(), "devops:pull".to_string()],
         }
     }
@@ -263,6 +266,30 @@ mod tests {
         assert_eq!(config.team_access[0].permission, "push");
         assert_eq!(config.team_access[1].team_slug, "devops");
         assert_eq!(config.team_access[1].permission, "pull");
+    }
+
+    #[test]
+    fn build_config_passes_through_no_watch() {
+        let orgs = vec!["my-org".to_string()];
+        let templates = vec!["rust".to_string()];
+        let mut flags = full_flags();
+        flags.no_watch = true;
+        let config = build_config(
+            &flags,
+            true,
+            &org_ctx("user", &orgs, &templates),
+            Flow::Trunk,
+        )
+        .unwrap();
+        assert!(config.no_watch);
+        let config = build_config(
+            &full_flags(),
+            true,
+            &org_ctx("user", &orgs, &templates),
+            Flow::Trunk,
+        )
+        .unwrap();
+        assert!(!config.no_watch);
     }
 
     #[test]

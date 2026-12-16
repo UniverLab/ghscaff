@@ -43,6 +43,7 @@ pub struct WizardConfig {
     pub license: Option<String>,
     pub create_labels: bool,
     pub no_signed_commits: bool,
+    pub no_watch: bool,
     pub team_access: Vec<teams::TeamAccess>,
 }
 
@@ -436,6 +437,7 @@ fn collect_config(
         license,
         create_labels,
         no_signed_commits: flags.no_signed_commits,
+        no_watch: flags.no_watch,
         team_access,
     })
 }
@@ -642,6 +644,9 @@ fn count_steps(c: &WizardConfig, secrets: &[templates::SecretSpec]) -> usize {
     }
     n += c.team_access.len();
     n += secrets.len();
+    if !c.no_watch {
+        n += 1; // watch subscription
+    }
     n
 }
 
@@ -682,6 +687,7 @@ mod tests {
             create_labels: true,
             team_access,
             no_signed_commits: false,
+            no_watch: false,
         };
 
         assert_eq!(config.name, "my-repo");
@@ -708,6 +714,7 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
 
         assert!(!config.is_org);
@@ -741,6 +748,7 @@ mod tests {
             create_labels: true,
             team_access,
             no_signed_commits: false,
+            no_watch: false,
         };
 
         // 1: create repo
@@ -752,9 +760,9 @@ mod tests {
         // 7: topics
         // 8-9: 2 teams
         // +1: security features
-        // Total: 10 (no secrets)
+        // Total: 11 (no secrets, +1 watch)
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 10);
+        assert_eq!(steps, 11);
     }
 
     #[test]
@@ -773,14 +781,15 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
 
         // 1: create repo
         // 2: init commit
         // 3: protect main
-        // Total: 4 (no develop, no labels, no topics, no teams, no secrets)
+        // Total: 5 (no develop, no labels, no topics, no teams, no secrets, +1 watch)
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 4);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -804,6 +813,7 @@ mod tests {
             create_labels: true,
             team_access,
             no_signed_commits: false,
+            no_watch: false,
         };
 
         let secret_specs = vec![
@@ -829,9 +839,9 @@ mod tests {
         // 8: 1 team
         // 9-10: 2 secrets
         // +1: security features
-        // Total: 11
+        // Total: 12 (+1 watch)
         let steps = count_steps(&config, &secret_specs);
-        assert_eq!(steps, 11);
+        assert_eq!(steps, 12);
     }
 
     #[test]
@@ -876,12 +886,41 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         // 1: create repo
         // 3: protect main
         // +1: security features
+        // +1: watch
+        let steps = count_steps(&config, &[]);
+        assert_eq!(steps, 4);
+    }
+
+    #[test]
+    fn test_count_steps_no_watch_skips_watch() {
+        let mut config = WizardConfig {
+            name: "repo".to_string(),
+            description: "test".to_string(),
+            topics: vec![],
+            private: false,
+            owner: "user".to_string(),
+            is_org: false,
+            language: None,
+            default_branch: "main".to_string(),
+            flow: Flow::Trunk,
+            license: None,
+            create_labels: false,
+            team_access: vec![],
+            no_signed_commits: false,
+            no_watch: true,
+        };
+        // 1: create repo
+        // 3: protect main
+        // +1: security features (no watch with --no-watch)
         let steps = count_steps(&config, &[]);
         assert_eq!(steps, 3);
+        config.no_watch = false;
+        assert_eq!(count_steps(&config, &[]), 4);
     }
 
     #[test]
@@ -900,6 +939,7 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         // 1: create repo
         // 3: create develop
@@ -907,7 +947,7 @@ mod tests {
         // 5: protect main
         // +1: security features
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 5);
+        assert_eq!(steps, 6);
     }
 
     #[test]
@@ -926,9 +966,10 @@ mod tests {
             create_labels: true,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 4);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -947,9 +988,10 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 4);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -968,6 +1010,7 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let secrets = vec![templates::SecretSpec {
             name: "KEY".to_string(),
@@ -975,7 +1018,7 @@ mod tests {
             required: true,
         }];
         let steps = count_steps(&config, &secrets);
-        assert_eq!(steps, 4);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -999,9 +1042,10 @@ mod tests {
                 })
                 .collect(),
             no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 8);
+        assert_eq!(steps, 9);
     }
 
     #[test]
@@ -1020,6 +1064,7 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let secrets: Vec<templates::SecretSpec> = (0..3)
             .map(|i| templates::SecretSpec {
@@ -1029,7 +1074,7 @@ mod tests {
             })
             .collect();
         let steps = count_steps(&config, &secrets);
-        assert_eq!(steps, 6);
+        assert_eq!(steps, 7);
     }
 
     #[test]
@@ -1066,6 +1111,7 @@ mod tests {
                 permission: "push".to_string(),
             }],
             no_signed_commits: false,
+            no_watch: false,
         };
         assert_eq!(config.name, "repo");
         assert_eq!(config.description, "test");
@@ -1097,6 +1143,7 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         assert!(config.name.is_empty());
         assert!(config.topics.is_empty());
@@ -1125,10 +1172,11 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        // create repo + create develop + protect develop + protect main + security = 5
-        assert_eq!(steps, 5);
+        // create repo + create develop + protect develop + protect main + security + watch = 6
+        assert_eq!(steps, 6);
     }
 
     #[test]
@@ -1147,6 +1195,7 @@ mod tests {
             create_labels: true,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let secrets = vec![templates::SecretSpec {
             name: "K".to_string(),
@@ -1154,8 +1203,8 @@ mod tests {
             required: true,
         }];
         let steps = count_steps(&config, &secrets);
-        // create repo + protect main + security + labels + topics + secret = 6
-        assert_eq!(steps, 6);
+        // create repo + protect main + security + labels + topics + secret + watch = 7
+        assert_eq!(steps, 7);
     }
 
     #[test]
@@ -1179,6 +1228,7 @@ mod tests {
                 })
                 .collect(),
             no_signed_commits: false,
+            no_watch: false,
         };
         let secrets = vec![
             templates::SecretSpec {
@@ -1194,8 +1244,8 @@ mod tests {
         ];
         let steps = count_steps(&config, &secrets);
         // create repo + init commit + create develop + protect develop + protect main
-        // + security + labels + topics + 3 teams + 2 secrets = 13
-        assert_eq!(steps, 13);
+        // + security + labels + topics + 3 teams + 2 secrets + watch = 14
+        assert_eq!(steps, 14);
     }
 
     #[test]
@@ -1214,13 +1264,14 @@ mod tests {
             create_labels: false,
             team_access: vec![],
             no_signed_commits: false,
+            no_watch: false,
         };
         let mut gitflow = base();
         gitflow.flow = Flow::Gitflow;
-        // create repo + create develop + protect develop + protect main + security = 5;
-        // trunk drops the two develop steps, leaving 3.
-        assert_eq!(count_steps(&gitflow, &[]), 5);
-        assert_eq!(count_steps(&base(), &[]), 3);
+        // create repo + create develop + protect develop + protect main + security + watch = 6;
+        // trunk drops the two develop steps, leaving 4.
+        assert_eq!(count_steps(&gitflow, &[]), 6);
+        assert_eq!(count_steps(&base(), &[]), 4);
     }
 
     #[test]

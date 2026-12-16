@@ -76,6 +76,26 @@ fn signing_key_finding(client: &GithubClient) -> Option<Finding> {
     }
 }
 
+/// Warn when the user does not watch the repository: issues and pull
+/// requests opened there go unseen. A request error is a `Warn` naming
+/// the status; a watched repository yields no finding.
+fn watch_finding(client: &GithubClient, owner: &str, repo: &str) -> Option<Finding> {
+    match crate::github::watch::is_watched(client, owner, repo) {
+        Ok(true) => None,
+        Ok(false) => Some(Finding {
+            level: Level::Warn,
+            message: format!("you are not watching {owner}/{repo} (ghscaff apply subscribes you)"),
+        }),
+        Err(e) => {
+            let status = crate::github::watch::status_text(&e);
+            Some(Finding {
+                level: Level::Warn,
+                message: format!("cannot read the watch state ({status})"),
+            })
+        }
+    }
+}
+
 /// First hygiene checks: one `Warn` per applicable-but-off security
 /// feature, plus the signed-commit checks. Never fails: unreadable state
 /// yields no findings so hygiene can never change the exit code.
@@ -100,6 +120,7 @@ pub(crate) fn run_hygiene_checks(
     let mut findings = off_findings(&state, public, &languages);
     findings.extend(signed_commits_finding(client, owner, repo, branch));
     findings.extend(signing_key_finding(client));
+    findings.extend(watch_finding(client, owner, repo));
     findings
 }
 
@@ -117,6 +138,9 @@ mod tests {
         }
         if method == "GET" && path.ends_with("/languages") {
             return (200, r#"{"Rust":5}"#.to_string());
+        }
+        if method == "GET" && path.ends_with("/subscription") {
+            return (200, r#"{"subscribed":false,"ignored":false}"#.to_string());
         }
         if method == "GET" && path.ends_with("/code-scanning/default-setup") {
             return (404, r#"{"message":"Not Found"}"#.to_string());
@@ -136,7 +160,7 @@ mod tests {
         let (url, _log) = start_recording_mock_server(all_off_handler);
         let client = mock_client(&url);
         let findings = run_hygiene_checks(&client, "o", "r", "main");
-        assert_eq!(findings.len(), 6);
+        assert_eq!(findings.len(), 7);
         for f in &findings {
             assert_eq!(f.level, Level::Warn);
         }
@@ -144,6 +168,12 @@ mod tests {
             findings.iter().any(|f| f.message
                 == "signed commits are not required on main (ghscaff apply enables it)"),
             "missing signed-commits warning: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.message == "you are not watching o/r (ghscaff apply subscribes you)"),
+            "missing watch warning: {findings:?}"
         );
     }
 
@@ -167,6 +197,9 @@ mod tests {
             }
             if method == "GET" && path.ends_with("/user/ssh_signing_keys") {
                 return (200, r#"[{"id":1}]"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/subscription") {
+                return (200, r#"{"subscribed":true,"ignored":false}"#.to_string());
             }
             if method == "GET" {
                 return (
@@ -260,5 +293,51 @@ mod tests {
                 .all(|f| !f.message.contains("signed commits are not required")),
             "no signed-commits warning when required: {findings:?}"
         );
+    }
+
+    #[test]
+    fn hygiene_warns_when_repo_is_not_watched() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/subscription") {
+                return (200, r#"{"subscribed":false,"ignored":false}"#.to_string());
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let finding = watch_finding(&client, "o", "r").expect("missing watch finding");
+        assert_eq!(finding.level, Level::Warn);
+        assert_eq!(
+            finding.message,
+            "you are not watching o/r (ghscaff apply subscribes you)"
+        );
+    }
+
+    #[test]
+    fn hygiene_stays_silent_on_watch_when_watched() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/subscription") {
+                return (200, r#"{"subscribed":true,"ignored":false}"#.to_string());
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        assert!(
+            watch_finding(&client, "o", "r").is_none(),
+            "no watch finding when watched"
+        );
+    }
+
+    #[test]
+    fn hygiene_warns_when_watch_state_is_unreadable() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/subscription") {
+                return (403, r#"{"message":"Forbidden"}"#.to_string());
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let finding = watch_finding(&client, "o", "r").expect("missing watch finding");
+        assert_eq!(finding.level, Level::Warn);
+        assert_eq!(finding.message, "cannot read the watch state (403)");
     }
 }

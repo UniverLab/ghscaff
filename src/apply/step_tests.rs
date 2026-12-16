@@ -20,6 +20,7 @@ fn target_for(url: &str) -> ApplyTarget {
         owner: "owner".into(),
         repo_name: "repo".into(),
         passphrase: String::new(),
+        no_watch: false,
     }
 }
 
@@ -721,7 +722,7 @@ fn run_apply_errors_without_token() {
     let prev_home = std::env::var_os("HOME");
     std::env::set_var("HOME", home.path());
 
-    let result = run_apply(Some("owner/repo"), false, None, vec![], false, false);
+    let result = run_apply(Some("owner/repo"), false, None, vec![], false, false, false);
 
     match prev_token {
         Some(value) => std::env::set_var("GITHUB_TOKEN", value),
@@ -816,6 +817,7 @@ fn run_apply_bad_team_fails_before_any_request() {
         vec!["backend:superuser".to_string()],
         true,
         false,
+        false,
     );
     let err = result.unwrap_err();
     let msg = err.to_string();
@@ -900,6 +902,55 @@ fn apply_changes_yes_applies_flag_teams_without_prompting() {
         "PUT",
         "/orgs/owner/teams/backend/repos/owner/repo"
     ));
+}
+
+#[test]
+fn apply_changes_subscribes_to_watch_as_last_step() {
+    let (url, log) = start_recording_mock_server(full_apply_handler);
+    let target = target_for(&url);
+    apply_changes(
+        &target,
+        &ctx_without_develop(),
+        false,
+        Flow::Trunk,
+        &[],
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(has_call(&log, "PUT", "/repos/owner/repo/subscription"));
+    // Watch is the last step: no real request may come after the
+    // subscription. (The recorder never consumes request bodies, so every
+    // PUT/POST is followed by a phantom `(<body>, "/")` entry; compare only
+    // entries with a real HTTP method.)
+    let last_real = snapshot(&log)
+        .into_iter()
+        .rfind(|(m, _)| matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE"));
+    assert_eq!(
+        last_real,
+        Some((
+            "PUT".to_string(),
+            "/repos/owner/repo/subscription".to_string()
+        ))
+    );
+}
+
+#[test]
+fn apply_changes_no_watch_sends_no_subscription() {
+    let (url, log) = start_recording_mock_server(full_apply_handler);
+    let mut target = target_for(&url);
+    target.no_watch = true;
+    apply_changes(
+        &target,
+        &ctx_without_develop(),
+        false,
+        Flow::Trunk,
+        &[],
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(count_calls(&log, "PUT", "/subscription"), 0);
 }
 
 #[test]

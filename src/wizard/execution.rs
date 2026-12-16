@@ -2,6 +2,7 @@ use anyhow::Result;
 
 use crate::github::{
     branches, client::GithubClient, contents, labels, repo, secrets, security, signing, teams,
+    watch,
 };
 use crate::templates;
 
@@ -171,6 +172,28 @@ fn create_wizard_repo_step(
     )?;
     println!("ok  ({})", r.html_url);
     Ok(Some(r))
+}
+
+/// Step 1b — subscribe the authenticated user to the repository now that
+/// it exists, so issues and pull requests opened there go seen. Skipped
+/// with `--no-watch`. Never fails: a failed check or subscription only
+/// warns and the wizard continues.
+fn ensure_watch_step(
+    progress: &mut StepCounter,
+    client: &GithubClient,
+    c: &WizardConfig,
+) -> Result<()> {
+    if c.no_watch {
+        return Ok(());
+    }
+    let (n, total) = progress.advance();
+    if progress.dry_run {
+        println!("  [{n}/{total}] [dry-run] watch");
+        return Ok(());
+    }
+    println!("  [{n}/{total}] watch...");
+    watch::ensure_watched(client, &c.owner, &c.name, false);
+    Ok(())
 }
 
 /// Step 3 — one init commit with all the files (skipped for an empty repo
@@ -450,6 +473,9 @@ pub(super) fn execute(
 
     // 1. Create repo (empty — initial commit via Trees API below)
     let created_repo = create_wizard_repo_step(&mut progress, client, c)?;
+
+    // 1b. Watch — subscribe the owner now that the repository exists.
+    ensure_watch_step(&mut progress, client, c)?;
 
     // 2. Collect all boilerplate files for a single init commit
     let init_files = build_wizard_init_files(client, c, plan.template.as_deref())?;
