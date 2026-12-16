@@ -40,6 +40,24 @@ Ghscaff then performs the full setup automatically:
   environment, or an interactive prompt.
 - Offers to enable the GitHub Sponsor button.
 
+## Non-interactive mode (agents)
+
+Pass `--yes` (or `-y`) to answer every question with flags instead of
+prompts — the same code path runs with or without a terminal. `--name`
+and `--visibility` are required; each must be present or the command
+fails before any API call:
+
+```bash
+ghscaff new --yes --name demo --visibility private --template none --flow trunk
+```
+
+All flags are listed under [`new` flags](cli-reference.md#new-flags).
+Under `--yes` the final confirmation, the Sponsor-button offer and the
+clone offer are skipped, and a template secret that has no vault value
+is skipped with a `⚠ <NAME> not set (no vault value; --yes does not
+prompt)` warning instead of prompting. `--dry-run --yes` prints the
+plan without writing anything.
+
 Every one of these operations is idempotent — if something already
 matches, it is skipped, which is what makes
 [Apply Mode](apply-mode.md) safe.

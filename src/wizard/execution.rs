@@ -341,14 +341,20 @@ fn grant_wizard_team_access_step(
 }
 
 /// Step 9 — template secrets: organization → vault → prompt. A secret the
-/// organization already provides is never copied onto the repo.
+/// organization already provides is never copied onto the repo. Under
+/// `--yes` the vault is the last resort: a missing value is skipped with
+/// a warning, never prompted.
 fn configure_wizard_secrets_step(
     progress: &mut StepCounter,
     client: &GithubClient,
     c: &WizardConfig,
     passphrase: &str,
     secret_specs: &[templates::SecretSpec],
+    yes: bool,
 ) -> Result<()> {
+    if secret_specs.is_empty() {
+        return Ok(());
+    }
     let org_secrets = secrets::list_org_secret_names(client, &c.owner, &c.name);
     let to_configure = templates::secrets_to_configure(secret_specs, &org_secrets);
     for spec in secret_specs {
@@ -360,6 +366,12 @@ fn configure_wizard_secrets_step(
         let value = if let Some(val) = crate::vault::resolve_secret(&spec.name, passphrase)? {
             println!("  ◆ Secret {}: found", spec.name);
             Some(val)
+        } else if yes {
+            println!(
+                "  ⚠ {} not set (no vault value; --yes does not prompt)",
+                spec.name
+            );
+            None
         } else {
             prompt_secret_value(spec, passphrase)?
         };
@@ -376,9 +388,9 @@ fn configure_wizard_secrets_step(
 }
 
 /// The clone-offer / sponsor-button follow-ups run only on a real
-/// (non dry-run) run that actually created a repo.
-fn followups_enabled(dry_run: bool, created: bool) -> bool {
-    !dry_run && created
+/// (non dry-run) run that actually created a repo and may prompt.
+fn followups_enabled(dry_run: bool, created: bool, yes: bool) -> bool {
+    !dry_run && created && !yes
 }
 
 pub(super) fn execute(
@@ -387,6 +399,7 @@ pub(super) fn execute(
     dry_run: bool,
     token: &str,
     passphrase: &str,
+    yes: bool,
 ) -> Result<()> {
     println!();
 
@@ -421,8 +434,15 @@ pub(super) fn execute(
     // 8. Team access
     grant_wizard_team_access_step(&mut progress, client, c)?;
 
-    // 9. Template secrets: env → vault → prompt
-    configure_wizard_secrets_step(&mut progress, client, c, passphrase, &plan.secret_specs)?;
+    // 9. Template secrets: env → vault → prompt (vault-only under --yes)
+    configure_wizard_secrets_step(
+        &mut progress,
+        client,
+        c,
+        passphrase,
+        &plan.secret_specs,
+        yes,
+    )?;
 
     println!();
     if let Some(r) = &created_repo {
@@ -432,7 +452,7 @@ pub(super) fn execute(
     }
     println!();
 
-    if followups_enabled(dry_run, created_repo.is_some()) {
+    if followups_enabled(dry_run, created_repo.is_some(), yes) {
         offer_gitkit_clone(&c.owner, &c.name);
         offer_sponsor_button(client, &c.owner, &c.name);
     }

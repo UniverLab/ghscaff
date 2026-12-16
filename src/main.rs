@@ -41,6 +41,11 @@ struct Cli {
     #[arg(long, global = true)]
     dry_run: bool,
 
+    /// Never prompt: every question must be answered by a flag, vault value
+    /// or default (missing answers fail instead of asking)
+    #[arg(long, short = 'y', global = true)]
+    yes: bool,
+
     /// Enable debug logging
     #[arg(long, global = true, hide = true)]
     debug: bool,
@@ -53,9 +58,41 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
         /// Branch flow: trunk (main only) or gitflow (main + develop).
-        /// When omitted, the wizard asks with trunk-based preselected.
+        /// When omitted, the wizard asks with trunk-based preselected
+        /// (under --yes it defaults to trunk).
         #[arg(long, value_enum)]
         flow: Option<flow::Flow>,
+        /// Repository name (skips the "Repository name:" prompt)
+        #[arg(long)]
+        name: Option<String>,
+        /// Repository description (default: empty)
+        #[arg(long)]
+        description: Option<String>,
+        /// Comma-separated topics, e.g. rust,cli,tool (default: none)
+        #[arg(long)]
+        topics: Option<String>,
+        /// Repository visibility (skips the "Visibility:" prompt)
+        #[arg(long, value_parser = ["public", "private"])]
+        visibility: Option<String>,
+        /// Owner: the authenticated user or one of their organisations
+        /// (default: the authenticated user)
+        #[arg(long)]
+        owner: Option<String>,
+        /// Boilerplate language, or "none" for an empty repo (default: none
+        /// under --yes, otherwise asked)
+        #[arg(long)]
+        template: Option<String>,
+        /// License id (MIT, Apache-2.0, GPL-3.0) or "none" (default: MIT
+        /// under --yes, otherwise asked)
+        #[arg(long)]
+        license: Option<String>,
+        /// Skip creating the standard labels (default: labels are created)
+        #[arg(long)]
+        no_labels: bool,
+        /// Team access as SLUG:PERMISSION (pull, triage, push, admin);
+        /// repeatable. Replaces the team-selection prompts (org owners only).
+        #[arg(long = "team")]
+        team: Vec<String>,
     },
     /// Configure an existing repository
     Apply {
@@ -64,9 +101,14 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
         /// Branch flow: trunk (main only) or gitflow (main + develop).
-        /// When omitted, the preview asks with trunk-based preselected.
+        /// When omitted, the preview asks with trunk-based preselected
+        /// (under --yes it defaults to trunk).
         #[arg(long, value_enum)]
         flow: Option<flow::Flow>,
+        /// Team access as SLUG:PERMISSION (pull, triage, push, admin);
+        /// repeatable. Replaces the team-selection prompts.
+        #[arg(long = "team")]
+        team: Vec<String>,
     },
     /// Reconfigure ghscaff credentials (wipes vault and starts fresh)
     Config,
@@ -86,9 +128,6 @@ enum Command {
         /// Only report whether an update is available (exit 0 = up to date, 1 = update available, 2 = check failed)
         #[arg(long)]
         check: bool,
-        /// Do not prompt; proceed if an update is available
-        #[arg(long)]
-        yes: bool,
     },
 }
 
@@ -103,12 +142,12 @@ fn main() -> Result<()> {
     // The explicit update command is handled before the silent startup
     // notice: `--check` must not pay for a duplicate lookup, and
     // GHSCAFF_NO_UPDATE_CHECK only silences the notice, never this.
-    if let Some(Command::Update { check, yes }) = &cli.command {
+    if let Some(Command::Update { check }) = &cli.command {
         // `--dry-run` is a real dry run of the update: the same report as
         // `--check`, never a download, an install or a prompt.
         let code = updater::run_update(
             update_check_mode(*check, cli.dry_run),
-            *yes,
+            cli.yes,
             &updater::RealFetcher::new(),
             &updater::RealDownloader,
         )?;
@@ -117,13 +156,41 @@ fn main() -> Result<()> {
 
     check_for_update();
     match cli.command {
-        None => wizard::run(cli.dry_run, None),
-        Some(Command::New { flow, .. }) => wizard::run(cli.dry_run, flow),
+        None => wizard::run(cli.dry_run, None, wizard::NewFlags::default(), cli.yes),
+        Some(Command::New {
+            flow,
+            name,
+            description,
+            topics,
+            visibility,
+            owner,
+            template,
+            license,
+            no_labels,
+            team,
+            ..
+        }) => wizard::run(
+            cli.dry_run,
+            flow,
+            wizard::NewFlags {
+                name,
+                description,
+                topics,
+                visibility,
+                owner,
+                template,
+                license,
+                no_labels,
+                team,
+            },
+            cli.yes,
+        ),
         Some(Command::Apply {
             repo,
             dry_run,
             flow,
-        }) => apply::run_apply(repo.as_deref(), dry_run, flow),
+            team,
+        }) => apply::run_apply(repo.as_deref(), dry_run, flow, team, cli.yes),
         Some(Command::Config) => run_config(),
         Some(Command::Doctor { repo }) => doctor::run_doctor(repo.as_deref()),
         Some(Command::Update { .. }) => unreachable!("ghscaff update is handled above"),
@@ -265,10 +332,10 @@ mod tests {
     #[test]
     fn test_cli_parses_update() {
         let cli = Cli::try_parse_from(["ghscaff", "update"]).unwrap();
+        assert!(!cli.yes, "--yes defaults to false");
         match cli.command {
-            Some(Command::Update { check, yes }) => {
+            Some(Command::Update { check }) => {
                 assert!(!check, "--check defaults to false");
-                assert!(!yes, "--yes defaults to false");
             }
             _ => panic!("expected Command::Update"),
         }
@@ -277,12 +344,109 @@ mod tests {
     #[test]
     fn test_cli_parses_update_check_yes() {
         let cli = Cli::try_parse_from(["ghscaff", "update", "--check", "--yes"]).unwrap();
+        assert!(cli.yes, "global --yes is set");
         match cli.command {
-            Some(Command::Update { check, yes }) => {
+            Some(Command::Update { check }) => {
                 assert!(check);
-                assert!(yes);
             }
             _ => panic!("expected Command::Update"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_new_yes_short_flag() {
+        let cli = Cli::try_parse_from([
+            "ghscaff",
+            "new",
+            "-y",
+            "--name",
+            "demo",
+            "--visibility",
+            "private",
+            "--team",
+            "backend:push",
+            "--team",
+            "devops:pull",
+        ])
+        .unwrap();
+        assert!(cli.yes, "global -y is set");
+        match cli.command {
+            Some(Command::New {
+                name,
+                visibility,
+                team,
+                ..
+            }) => {
+                assert_eq!(name.as_deref(), Some("demo"));
+                assert_eq!(visibility.as_deref(), Some("private"));
+                assert_eq!(team, vec!["backend:push", "devops:pull"]);
+            }
+            _ => panic!("expected Command::New"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_new_non_interactive_flags() {
+        let cli = Cli::try_parse_from([
+            "ghscaff",
+            "new",
+            "--yes",
+            "--name",
+            "demo",
+            "--description",
+            "Demo repo",
+            "--topics",
+            "rust,cli",
+            "--visibility",
+            "public",
+            "--owner",
+            "my-org",
+            "--template",
+            "none",
+            "--license",
+            "MIT",
+            "--no-labels",
+        ])
+        .unwrap();
+        assert!(cli.yes, "global --yes is set");
+        match cli.command {
+            Some(Command::New {
+                description,
+                topics,
+                owner,
+                template,
+                license,
+                no_labels,
+                ..
+            }) => {
+                assert_eq!(description.as_deref(), Some("Demo repo"));
+                assert_eq!(topics.as_deref(), Some("rust,cli"));
+                assert_eq!(owner.as_deref(), Some("my-org"));
+                assert_eq!(template.as_deref(), Some("none"));
+                assert_eq!(license.as_deref(), Some("MIT"));
+                assert!(no_labels);
+            }
+            _ => panic!("expected Command::New"),
+        }
+    }
+
+    #[test]
+    fn test_cli_rejects_invalid_visibility() {
+        assert!(
+            Cli::try_parse_from(["ghscaff", "new", "--visibility", "internal"]).is_err(),
+            "only public|private are accepted"
+        );
+    }
+
+    #[test]
+    fn test_cli_parses_apply_team_flags() {
+        let cli = Cli::try_parse_from(["ghscaff", "apply", "owner/repo", "--team", "backend:push"])
+            .unwrap();
+        match cli.command {
+            Some(Command::Apply { team, .. }) => {
+                assert_eq!(team, vec!["backend:push"]);
+            }
+            _ => panic!("expected Command::Apply"),
         }
     }
 
@@ -291,9 +455,8 @@ mod tests {
         let cli = Cli::try_parse_from(["ghscaff", "update", "--dry-run"]).unwrap();
         assert!(cli.dry_run, "global --dry-run is set");
         match cli.command {
-            Some(Command::Update { check, yes }) => {
+            Some(Command::Update { check }) => {
                 assert!(!check, "--check defaults to false");
-                assert!(!yes, "--yes defaults to false");
             }
             _ => panic!("expected Command::Update"),
         }

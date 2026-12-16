@@ -396,7 +396,7 @@ fn apply_missing_secrets_step_sets_missing_secret() {
 
     let (url, log) = start_recording_mock_server(secrets_handler(r#"{"secrets":[]}"#.to_string()));
     let target = target_for(&url);
-    let result = apply_missing_secrets_step(&target);
+    let result = apply_missing_secrets_step(&target, false);
 
     restore_step_secret_env(prev_secret);
     restore_home(prev_home);
@@ -417,7 +417,7 @@ fn apply_missing_secrets_step_skips_secret_already_present() {
     let list = format!(r#"{{"secrets":[{{"name":"{STEP_SECRET}"}}]}}"#);
     let (url, log) = start_recording_mock_server(secrets_handler(list));
     let target = target_for(&url);
-    let result = apply_missing_secrets_step(&target);
+    let result = apply_missing_secrets_step(&target, false);
 
     restore_step_secret_env(prev_secret);
     restore_home(prev_home);
@@ -437,7 +437,7 @@ fn apply_missing_secrets_step_no_markers_no_writes() {
 
     let (url, log) = start_recording_mock_server(|_, _| not_found());
     let target = target_for(&url);
-    let result = apply_missing_secrets_step(&target);
+    let result = apply_missing_secrets_step(&target, false);
 
     restore_step_secret_env(prev_secret);
     restore_home(prev_home);
@@ -614,7 +614,7 @@ fn run_apply_errors_without_token() {
     let prev_home = std::env::var_os("HOME");
     std::env::set_var("HOME", home.path());
 
-    let result = run_apply(Some("owner/repo"), false, None);
+    let result = run_apply(Some("owner/repo"), false, None, vec![], false);
 
     match prev_token {
         Some(value) => std::env::set_var("GITHUB_TOKEN", value),
@@ -628,7 +628,15 @@ fn run_apply_errors_without_token() {
 fn apply_changes_errors_when_prompt_unavailable() {
     let (url, _) = start_recording_mock_server(|_, _| not_found());
     let target = target_for(&url);
-    assert!(apply_changes(&target, &ctx_without_develop(), false, Flow::Gitflow).is_err());
+    assert!(apply_changes(
+        &target,
+        &ctx_without_develop(),
+        false,
+        Flow::Gitflow,
+        &[],
+        false
+    )
+    .is_err());
 }
 
 #[test]
@@ -637,7 +645,15 @@ fn apply_changes_dry_run_makes_no_requests() {
         panic!("no requests expected for a dry run, got: {path}")
     });
     let target = target_for(&url);
-    apply_changes(&target, &ctx_without_develop(), true, Flow::Trunk).unwrap();
+    apply_changes(
+        &target,
+        &ctx_without_develop(),
+        true,
+        Flow::Trunk,
+        &[],
+        false,
+    )
+    .unwrap();
     assert!(snapshot(&log).is_empty());
 }
 
@@ -647,7 +663,15 @@ fn apply_confirmed_aborts_when_declined() {
         panic!("no requests expected after declining, got: {path}")
     });
     let target = target_for(&url);
-    apply_confirmed(&target, &ctx_without_develop(), &[], false, Flow::Gitflow).unwrap();
+    apply_confirmed(
+        &target,
+        &ctx_without_develop(),
+        &[],
+        false,
+        Flow::Gitflow,
+        false,
+    )
+    .unwrap();
     assert!(snapshot(&log).is_empty());
 }
 
@@ -656,6 +680,166 @@ fn apply_confirmed_propagates_step_error() {
     let (url, log) =
         start_recording_mock_server(|_, _| (500, r#"{"message":"Server Error"}"#.to_string()));
     let target = target_for(&url);
-    assert!(apply_confirmed(&target, &ctx_without_develop(), &[], true, Flow::Gitflow).is_err());
+    assert!(apply_confirmed(
+        &target,
+        &ctx_without_develop(),
+        &[],
+        true,
+        Flow::Gitflow,
+        false
+    )
+    .is_err());
     assert!(has_call(&log, "GET", "/repos/owner/repo/labels"));
+}
+
+// ── --yes skips the team prompt, the confirmation and secret prompts ─
+
+#[test]
+fn run_apply_bad_team_fails_before_any_request() {
+    // No mock server at all: a bad --team must fail before any client
+    // exists, so there is nowhere a request could even go.
+    let result = run_apply(
+        Some("owner/repo"),
+        false,
+        None,
+        vec!["backend:superuser".to_string()],
+        true,
+    );
+    let err = result.unwrap_err();
+    let msg = err.to_string();
+    for valid in ["pull", "triage", "push", "admin"] {
+        assert!(msg.contains(valid), "lists {valid}: {msg}");
+    }
+}
+
+#[test]
+fn resolve_apply_flow_yes_defaults_to_trunk() {
+    assert_eq!(resolve_apply_flow(None, true).unwrap(), Flow::Trunk);
+    assert_eq!(
+        resolve_apply_flow(Some(Flow::Gitflow), true).unwrap(),
+        Flow::Gitflow
+    );
+    assert_eq!(
+        resolve_apply_flow(Some(Flow::Trunk), false).unwrap(),
+        Flow::Trunk
+    );
+}
+
+fn full_apply_handler(method: &str, path: &str) -> (u16, String) {
+    if method == "GET" && path.contains("/labels?per_page=100") {
+        (200, "[]".to_string())
+    } else if method == "POST" && path.ends_with("/labels") {
+        (
+            201,
+            r#"{"name":"x","color":"000000","description":"x"}"#.to_string(),
+        )
+    } else if method == "GET" && path == "/repos/owner/repo" {
+        (
+            200,
+            r#"{"full_name":"owner/repo","html_url":"https://github.com/owner/repo","default_branch":"main","topics":[]}"#.to_string(),
+        )
+    } else if method == "PUT" && path.contains("/topics") {
+        (200, r#"{"names":["github","scaffold"]}"#.to_string())
+    } else if method == "PUT" && path.contains("/branches/main/protection") {
+        (200, "{}".to_string())
+    } else if method == "PUT" && path.contains("/teams/") {
+        (204, String::new())
+    } else {
+        not_found()
+    }
+}
+
+#[test]
+fn apply_changes_yes_applies_flag_teams_without_prompting() {
+    let (url, log) = start_recording_mock_server(full_apply_handler);
+    let target = target_for(&url);
+    let flag_teams = team_access(&[("backend", "push")]);
+    apply_changes(
+        &target,
+        &ctx_without_develop(),
+        false,
+        Flow::Trunk,
+        &flag_teams,
+        true,
+    )
+    .unwrap();
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/orgs/owner/teams/backend/repos/owner/repo"
+    ));
+}
+
+#[test]
+fn resolve_apply_teams_uses_flags_without_prompting() {
+    // No TTY here, and any request panics: returning the flags proves
+    // neither a prompt nor a request happened, even without --yes.
+    let (url, log) =
+        start_recording_mock_server(|_, path| panic!("no requests expected, got: {path}"));
+    let target = target_for(&url);
+    let flag_teams = team_access(&[("backend", "push")]);
+    let resolved = resolve_apply_teams(&flag_teams, &target.client, &target.owner, false).unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].team_slug, "backend");
+    assert_eq!(resolved[0].permission, "push");
+    assert!(snapshot(&log).is_empty());
+}
+
+#[test]
+fn apply_changes_yes_dry_run_makes_no_requests() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected for a dry run, got: {path}")
+    });
+    let target = target_for(&url);
+    let flag_teams = team_access(&[("backend", "push")]);
+    apply_changes(
+        &target,
+        &ctx_without_develop(),
+        true,
+        Flow::Trunk,
+        &flag_teams,
+        true,
+    )
+    .unwrap();
+    assert!(snapshot(&log).is_empty());
+}
+
+#[test]
+fn apply_missing_secrets_step_yes_skips_missing_secret() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home_with_rust_secrets();
+    let prev_secret = std::env::var_os(STEP_SECRET);
+    std::env::remove_var(STEP_SECRET);
+
+    let (url, log) = start_recording_mock_server(secrets_handler(r#"{"secrets":[]}"#.to_string()));
+    let target = target_for(&url);
+    let result = apply_missing_secrets_step(&target, true);
+
+    restore_step_secret_env(prev_secret);
+    restore_home(prev_home);
+    result.unwrap();
+    assert!(
+        !has_put(&log),
+        "a skipped secret is never written: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn apply_missing_secrets_step_without_yes_prompts_for_missing_secret() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home_with_rust_secrets();
+    let prev_secret = std::env::var_os(STEP_SECRET);
+    std::env::remove_var(STEP_SECRET);
+
+    let (url, _) = start_recording_mock_server(secrets_handler(r#"{"secrets":[]}"#.to_string()));
+    let target = target_for(&url);
+    let result = apply_missing_secrets_step(&target, false);
+
+    restore_step_secret_env(prev_secret);
+    restore_home(prev_home);
+    assert!(
+        result.is_err(),
+        "without --yes a missing secret prompts, which fails without a TTY"
+    );
 }

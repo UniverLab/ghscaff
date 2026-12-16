@@ -29,14 +29,44 @@ Running `ghscaff` with no command starts the creation wizard (same as
 |---|---|
 | `--sponsor OWNER/REPO` | Enable GitHub Sponsor button on an existing repository |
 | `--dry-run` | Preview changes without making any API calls (`update --dry-run` reports like `--check`) |
+| `--yes`, `-y` | Never prompt: every question must be answered by a flag, vault value or default. `--name` and `--visibility` are required for `new`; missing answers fail instead of asking. Secrets come from the vault only (missing ones are skipped with a warning). |
 | `--help` | Show help for any command |
 | `--version` | Show ghscaff version |
 
-## `new` / `apply` flags
+## `new` flags
+
+Every wizard question has a flag. A flag that is given is never asked;
+a missing one still prompts, unless `--yes` is set (then `--name` and
+`--visibility` are required and everything else falls back to a default).
 
 | Flag | Description |
 |---|---|
-| `--flow trunk\|gitflow` | Branch flow: `trunk` (`main` only, the default) or `gitflow` (`main` + `develop`). When omitted, the wizard (or the apply preview) asks **Branch flow:** with trunk-based preselected. |
+| `--flow trunk\|gitflow` | Branch flow: `trunk` (`main` only, the default) or `gitflow` (`main` + `develop`). When omitted, the wizard asks **Branch flow:** with trunk-based preselected (under `--yes` it defaults to `trunk`). |
+| `--name NAME` | Repository name (same non-empty rule as the prompt). Required under `--yes`. |
+| `--description TEXT` | Repository description (default: empty). |
+| `--topics A,B,C` | Comma-separated topics (default: none). |
+| `--visibility public\|private` | Repository visibility. Required under `--yes`. |
+| `--owner LOGIN` | The authenticated user or one of their organisations (default: the user). An unknown owner fails naming the valid logins. |
+| `--template LANGUAGE\|none` | Boilerplate language, or `none` for an empty repo (default: `none` under `--yes`). An unknown language fails listing the available ones. |
+| `--license ID\|none` | One of `MIT`, `Apache-2.0`, `GPL-3.0`, or `none` (default: `MIT` under `--yes`). |
+| `--no-labels` | Skip creating the standard labels (default: labels are created). |
+| `--team SLUG:PERMISSION` | Team access, repeatable. `PERMISSION` is one of `pull`, `triage`, `push`, `admin`. Given at least once, it replaces the team-selection prompts (org owners only; ignored for personal repos). |
+
+## `apply` flags
+
+| Flag | Description |
+|---|---|
+| `--flow trunk\|gitflow` | Branch flow, as for `new` (under `--yes` it defaults to `trunk`). |
+| `--team SLUG:PERMISSION` | Team access, repeatable, as for `new`. Replaces the team-selection prompts; without it, `--yes` adds no team. |
+
+## Non-interactive example
+
+```bash
+ghscaff new --yes --name demo --visibility private --template none --flow trunk
+```
+
+Creates a private `demo` repo for the authenticated user with trunk-based
+flow, the MIT license and standard labels — no prompt is ever shown.
 
 ## Environment
 

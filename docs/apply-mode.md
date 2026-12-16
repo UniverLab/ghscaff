@@ -57,6 +57,19 @@ ghscaff apply owner/repo --dry-run
 
 Shows every change that would be made without any API calls.
 
+## Non-interactive mode (agents)
+
+```bash
+ghscaff apply owner/repo --yes --team backend:push --flow trunk
+```
+
+Under `--yes` the final confirmation is skipped and every step applies;
+teams come from `--team` only (repeatable, `pull`/`triage`/`push`/`admin`)
+— without it no team is added and nothing prompts. `--flow` defaults to
+`trunk` when omitted. Secrets come from the vault only: a missing value
+prints `⚠ <NAME> not set (no vault value; --yes does not prompt)` and is
+skipped. `--dry-run --yes` prints the plan without writing anything.
+
 > **Note:** label enforcement removes labels that are not in the
 > [standard set](templates-and-conventions.md#standard-labels). If the
 > target repo uses custom labels you want to keep, review the dry-run

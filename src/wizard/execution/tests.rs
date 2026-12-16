@@ -601,8 +601,14 @@ fn configure_wizard_secrets_step_sets_secret_from_env() {
     let client = mock_client(&url);
     let config = minimal_config();
     let mut progress = StepCounter::new(3, false);
-    let result =
-        configure_wizard_secrets_step(&mut progress, &client, &config, "", &[wizard_secret_spec()]);
+    let result = configure_wizard_secrets_step(
+        &mut progress,
+        &client,
+        &config,
+        "",
+        &[wizard_secret_spec()],
+        false,
+    );
 
     match prev {
         Some(value) => std::env::set_var(WIZARD_SECRET, value),
@@ -631,8 +637,14 @@ fn configure_wizard_secrets_step_propagates_error() {
     let client = mock_client(&url);
     let config = minimal_config();
     let mut progress = StepCounter::new(3, false);
-    let result =
-        configure_wizard_secrets_step(&mut progress, &client, &config, "", &[wizard_secret_spec()]);
+    let result = configure_wizard_secrets_step(
+        &mut progress,
+        &client,
+        &config,
+        "",
+        &[wizard_secret_spec()],
+        false,
+    );
 
     match prev {
         Some(value) => std::env::set_var(WIZARD_SECRET, value),
@@ -658,7 +670,7 @@ fn execute_runs_end_to_end_against_mock() {
     });
     let client = mock_client(&url);
     let config = minimal_config();
-    execute(&client, &config, false, "token", "").unwrap();
+    execute(&client, &config, false, "token", "", false).unwrap();
     assert!(has_call(&log, "POST", "/user/repos"));
     assert!(has_call(
         &log,
@@ -694,12 +706,107 @@ fn warn_if_rust_without_license_only_for_rust_without_license() {
     assert!(!warn_if_rust_without_license(&config_with(None, None)));
 }
 
+// ── yes skips the confirmation and the secret prompts ──────────────
+
+fn isolate_home() -> (tempfile::TempDir, Option<std::ffi::OsString>) {
+    let home = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("HOME");
+    std::env::set_var("HOME", home.path());
+    (home, prev)
+}
+
+fn restore_home(prev: Option<std::ffi::OsString>) {
+    match prev {
+        Some(value) => std::env::set_var("HOME", value),
+        None => std::env::remove_var("HOME"),
+    }
+}
+
+#[test]
+fn configure_wizard_secrets_step_yes_skips_missing_secret() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home();
+    let prev = std::env::var_os(WIZARD_SECRET);
+    std::env::remove_var(WIZARD_SECRET);
+
+    let (url, log) = start_recording_mock_server(wizard_secrets_handler(204));
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(3, false);
+    let result = configure_wizard_secrets_step(
+        &mut progress,
+        &client,
+        &config,
+        "",
+        &[wizard_secret_spec()],
+        true,
+    );
+
+    match prev {
+        Some(value) => std::env::set_var(WIZARD_SECRET, value),
+        None => std::env::remove_var(WIZARD_SECRET),
+    }
+    restore_home(prev_home);
+    result.unwrap();
+    assert!(
+        !snapshot(&log).iter().any(|(m, _)| m == "PUT"),
+        "a skipped secret is never written: {:?}",
+        snapshot(&log)
+    );
+}
+
+#[test]
+fn configure_wizard_secrets_step_without_yes_prompts_for_missing_secret() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home();
+    let prev = std::env::var_os(WIZARD_SECRET);
+    std::env::remove_var(WIZARD_SECRET);
+
+    let (url, _) = start_recording_mock_server(wizard_secrets_handler(204));
+    let client = mock_client(&url);
+    let config = minimal_config();
+    let mut progress = StepCounter::new(3, false);
+    let result = configure_wizard_secrets_step(
+        &mut progress,
+        &client,
+        &config,
+        "",
+        &[wizard_secret_spec()],
+        false,
+    );
+
+    match prev {
+        Some(value) => std::env::set_var(WIZARD_SECRET, value),
+        None => std::env::remove_var(WIZARD_SECRET),
+    }
+    restore_home(prev_home);
+    assert!(
+        result.is_err(),
+        "without --yes a missing secret prompts, which fails without a TTY"
+    );
+}
+
+#[test]
+fn execute_dry_run_yes_makes_no_requests() {
+    let _guard = env_lock();
+    let (_home, prev_home) = isolate_home();
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected for a dry run, got: {path}")
+    });
+    let client = mock_client(&url);
+    let config = minimal_config();
+    execute(&client, &config, true, "token", "", true).unwrap();
+    restore_home(prev_home);
+    assert!(snapshot(&log).is_empty());
+}
+
 // ── followups_enabled ─────────────────────────────────────────────
 
 #[test]
 fn followups_enabled_truth_table() {
-    assert!(followups_enabled(false, true));
-    assert!(!followups_enabled(true, true));
-    assert!(!followups_enabled(false, false));
-    assert!(!followups_enabled(true, false));
+    assert!(followups_enabled(false, true, false));
+    assert!(!followups_enabled(true, true, false));
+    assert!(!followups_enabled(false, false, false));
+    assert!(!followups_enabled(true, false, false));
+    assert!(!followups_enabled(false, true, true));
 }
