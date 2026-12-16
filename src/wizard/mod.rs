@@ -1,6 +1,7 @@
 use anyhow::Result;
 use inquire::{Confirm, MultiSelect, Password, Select, Text};
 
+use crate::flow::{self, Flow};
 use crate::github::{
     client::{resolve_token, GithubClient},
     repo, sponsors, teams,
@@ -34,13 +35,13 @@ pub struct WizardConfig {
     pub is_org: bool,
     pub language: Option<String>,
     pub default_branch: String,
-    pub create_develop: bool,
+    pub flow: Flow,
     pub license: Option<String>,
     pub create_labels: bool,
     pub team_access: Vec<teams::TeamAccess>,
 }
 
-pub fn run(dry_run: bool) -> Result<()> {
+pub fn run(dry_run: bool, flow_override: Option<Flow>) -> Result<()> {
     println!("{BANNER}");
     println!("  Create a new GitHub repository\n");
 
@@ -53,7 +54,7 @@ pub fn run(dry_run: bool) -> Result<()> {
     println!("ok  ({})", user.login);
     println!();
 
-    let config = collect_config(&client, &user.login)?;
+    let config = collect_config(&client, &user.login, flow_override)?;
 
     println!();
     let confirmed = Confirm::new("Apply these changes?")
@@ -130,7 +131,11 @@ fn validate_repo_name(
     }
 }
 
-fn collect_config(client: &GithubClient, username: &str) -> Result<WizardConfig> {
+fn collect_config(
+    client: &GithubClient,
+    username: &str,
+    flow_override: Option<Flow>,
+) -> Result<WizardConfig> {
     // Step 1 — Repository basics
     let name = Text::new("Repository name:")
         .with_validator(validate_repo_name)
@@ -187,11 +192,12 @@ fn collect_config(client: &GithubClient, username: &str) -> Result<WizardConfig>
         Some(lang_choice)
     };
 
-    // Step 4 — Branches
+    // Step 4 — Branches. `--flow` skips the prompt.
     let default_branch = Text::new("Default branch:").with_default("main").prompt()?;
-    let create_develop = Confirm::new("Create develop branch?")
-        .with_default(true)
-        .prompt()?;
+    let flow = match flow_override {
+        Some(flow) => flow,
+        None => flow::prompt_choice()?,
+    };
 
     // Step 5 — Features
     let feature_items = vec!["LICENSE", "Standard labels"];
@@ -221,7 +227,7 @@ fn collect_config(client: &GithubClient, username: &str) -> Result<WizardConfig>
         is_org,
         language,
         default_branch,
-        create_develop,
+        flow,
         license,
         create_labels: features.contains(&"Standard labels"),
         team_access,
@@ -416,8 +422,8 @@ fn count_steps(c: &WizardConfig, secrets: &[templates::SecretSpec]) -> usize {
     if has_files {
         n += 1; // init commit
     }
-    if c.create_develop {
-        n += 1;
+    if c.flow == Flow::Gitflow {
+        n += 1; // create develop
         n += 1; // protect develop
     }
     n += 1; // protect main
@@ -464,7 +470,7 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access,
@@ -489,7 +495,7 @@ mod tests {
             is_org: false,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -521,7 +527,7 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access,
@@ -551,7 +557,7 @@ mod tests {
             is_org: false,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -581,7 +587,7 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("Apache-2.0".to_string()),
             create_labels: true,
             team_access,
@@ -651,7 +657,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -673,7 +679,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -697,7 +703,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: true,
             team_access: vec![],
@@ -717,7 +723,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -737,7 +743,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -762,7 +768,7 @@ mod tests {
             is_org: true,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: (0..5)
@@ -787,7 +793,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -829,7 +835,7 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "develop".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access: vec![teams::TeamAccess {
@@ -845,7 +851,7 @@ mod tests {
         assert!(config.is_org);
         assert_eq!(config.language, Some("rust".to_string()));
         assert_eq!(config.default_branch, "develop");
-        assert!(config.create_develop);
+        assert_eq!(config.flow, Flow::Gitflow);
         assert_eq!(config.license, Some("MIT".to_string()));
         assert!(config.create_labels);
         assert_eq!(config.team_access.len(), 1);
@@ -862,7 +868,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: String::new(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -872,7 +878,7 @@ mod tests {
         assert!(!config.private);
         assert!(!config.is_org);
         assert!(config.language.is_none());
-        assert!(!config.create_develop);
+        assert_eq!(config.flow, Flow::Trunk);
         assert!(config.license.is_none());
         assert!(!config.create_labels);
         assert!(config.team_access.is_empty());
@@ -889,7 +895,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: None,
             create_labels: false,
             team_access: vec![],
@@ -910,7 +916,7 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: true,
             team_access: vec![],
@@ -936,7 +942,7 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access: (0..3)
@@ -962,6 +968,30 @@ mod tests {
         // create repo + init commit + create develop + protect develop + protect main
         // + labels + topics + 3 teams + 2 secrets = 12
         assert_eq!(steps, 12);
+    }
+
+    #[test]
+    fn test_count_steps_trunk_counts_two_fewer_than_gitflow() {
+        let base = || WizardConfig {
+            name: "repo".to_string(),
+            description: "test".to_string(),
+            topics: vec![],
+            private: false,
+            owner: "user".to_string(),
+            is_org: false,
+            language: None,
+            default_branch: "main".to_string(),
+            flow: Flow::Trunk,
+            license: None,
+            create_labels: false,
+            team_access: vec![],
+        };
+        let mut gitflow = base();
+        gitflow.flow = Flow::Gitflow;
+        // create repo + create develop + protect develop + protect main = 4;
+        // trunk drops the two develop steps, leaving 2.
+        assert_eq!(count_steps(&gitflow, &[]), 4);
+        assert_eq!(count_steps(&base(), &[]), 2);
     }
 
     #[test]

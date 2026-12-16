@@ -7,6 +7,7 @@ use super::{
     count_steps, current_year, offer_gitkit_clone, offer_sponsor_button, prompt_secret_value,
     WizardConfig,
 };
+use crate::flow::Flow;
 
 #[cfg(test)]
 mod tests;
@@ -204,7 +205,7 @@ fn create_develop_step(
     c: &WizardConfig,
     init_sha: &mut String,
 ) -> Result<()> {
-    if !c.create_develop {
+    if c.flow != Flow::Gitflow {
         return Ok(());
     }
     if init_sha.is_empty() && !progress.dry_run {
@@ -236,7 +237,7 @@ fn apply_wizard_protections_step(
     let required_contexts = crate::checks::derive_required_contexts(&workflow_sources);
 
     protect_branch(progress, client, c, &c.default_branch, &required_contexts)?;
-    if c.create_develop {
+    if c.flow == Flow::Gitflow {
         protect_branch(progress, client, c, "develop", &required_contexts)?;
     }
     Ok(())

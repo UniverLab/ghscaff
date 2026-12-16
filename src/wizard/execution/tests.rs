@@ -50,7 +50,7 @@ fn minimal_config() -> WizardConfig {
         is_org: false,
         language: None,
         default_branch: "main".to_string(),
-        create_develop: false,
+        flow: Flow::Trunk,
         license: None,
         create_labels: false,
         team_access: vec![],
@@ -264,7 +264,7 @@ fn create_develop_step_creates_branch() {
     });
     let client = mock_client(&url);
     let mut config = minimal_config();
-    config.create_develop = true;
+    config.flow = Flow::Gitflow;
     let mut progress = StepCounter::new(4, false);
     let mut sha = "presha".to_string();
     create_develop_step(&mut progress, &client, &config, &mut sha).unwrap();
@@ -273,9 +273,9 @@ fn create_develop_step_creates_branch() {
 }
 
 #[test]
-fn create_develop_step_skips_when_disabled() {
+fn create_develop_step_skips_under_trunk() {
     let (url, log) = start_recording_mock_server(|_, path| {
-        panic!("no requests expected when develop is disabled, got: {path}")
+        panic!("no requests expected under trunk-based flow, got: {path}")
     });
     let client = mock_client(&url);
     let config = minimal_config();
@@ -292,7 +292,7 @@ fn create_develop_step_propagates_error() {
         start_recording_mock_server(|_, _| (500, r#"{"message":"Server Error"}"#.to_string()));
     let client = mock_client(&url);
     let mut config = minimal_config();
-    config.create_develop = true;
+    config.flow = Flow::Gitflow;
     let mut progress = StepCounter::new(4, false);
     let mut sha = "presha".to_string();
     assert!(create_develop_step(&mut progress, &client, &config, &mut sha).is_err());
@@ -307,7 +307,7 @@ fn create_develop_step_dry_run_fetches_no_branch_sha() {
     });
     let client = mock_client(&url);
     let mut config = minimal_config();
-    config.create_develop = true;
+    config.flow = Flow::Gitflow;
     let mut progress = StepCounter::new(4, true);
     let mut sha = String::new();
     create_develop_step(&mut progress, &client, &config, &mut sha).unwrap();
@@ -342,7 +342,7 @@ fn apply_wizard_protections_step_puts_main_and_develop() {
     let (url, log) = start_recording_mock_server(protections_handler(200));
     let client = mock_client(&url);
     let mut config = minimal_config();
-    config.create_develop = true;
+    config.flow = Flow::Gitflow;
     let files = workflow_files();
     let mut progress = StepCounter::new(4, false);
     apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
@@ -363,7 +363,7 @@ fn apply_wizard_protections_step_skips_a_plan_refusal() {
     let (url, log) = start_recording_mock_server(protections_handler(403));
     let client = mock_client(&url);
     let mut config = minimal_config();
-    config.create_develop = true;
+    config.flow = Flow::Gitflow;
     let files = workflow_files();
     let mut progress = StepCounter::new(4, false);
     apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
@@ -372,6 +372,26 @@ fn apply_wizard_protections_step_skips_a_plan_refusal() {
         "PUT",
         "/repos/owner/repo/branches/develop/protection"
     ));
+}
+
+#[test]
+fn apply_wizard_protections_step_trunk_protects_main_only() {
+    let (url, log) = start_recording_mock_server(protections_handler(200));
+    let client = mock_client(&url);
+    let config = minimal_config();
+    assert_eq!(config.flow, Flow::Trunk);
+    let files = workflow_files();
+    let mut progress = StepCounter::new(2, false);
+    apply_wizard_protections_step(&mut progress, &client, &config, &files).unwrap();
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/repos/owner/repo/branches/main/protection"
+    ));
+    assert!(
+        !has_call(&log, "PUT", "/repos/owner/repo/branches/develop"),
+        "trunk-based flow must not protect develop"
+    );
 }
 
 #[test]

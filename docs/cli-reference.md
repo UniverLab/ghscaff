@@ -32,6 +32,12 @@ Running `ghscaff` with no command starts the creation wizard (same as
 | `--help` | Show help for any command |
 | `--version` | Show ghscaff version |
 
+## `new` / `apply` flags
+
+| Flag | Description |
+|---|---|
+| `--flow trunk\|gitflow` | Branch flow: `trunk` (`main` only, the default) or `gitflow` (`main` + `develop`). When omitted, the wizard (or the apply preview) asks **Branch flow:** with trunk-based preselected. |
+
 ## Environment
 
 | Variable | Description |

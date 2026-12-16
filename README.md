@@ -213,14 +213,14 @@ The wizard guides you through **7 interactive steps**:
 2. **Visibility & ownership** — Public/Private, personal or org
 3. **Team access** (org only) — Select teams and assign permissions (pull, triage, push, admin)
 4. **Language / template** — Choose boilerplate (Rust, Python, etc.)
-5. **Branches** — Default branch, develop branch
+5. **Branches** — Default branch, then **Branch flow**: `Trunk-based (main only)` (preselected) or `Gitflow (main + develop)`. Pass `--flow trunk|gitflow` to skip the prompt
 6. **Features** — LICENSE, standard labels
 7. **Review & confirm** — Verify all settings before creation
 
 Then **automatically**:
 - Creates the repository
 - Commits all boilerplate files in a single atomic commit (`chore: init repository`)
-- Applies branch protection to main (and develop if created), with required status checks automatically derived from the CI workflow
+- Applies branch protection to main (and develop under gitflow only), with required status checks automatically derived from the CI workflow. Under trunk-based flow no `develop` branch is created or protected
 - Adds selected teams with their assigned permissions
 - Enforces standard labels (creates missing, updates changed, removes non-standard)
 - Configures required GitHub Actions secrets (from vault, env, or interactive prompt)
@@ -243,11 +243,11 @@ ghscaff apply
 Applies:
 - ✅ Atomic single commit with all boilerplate files (no individual file commits)
 - ✅ Labels enforced (creates missing, updates changed, **removes non-standard**)
-- ✅ Branch protection on `main` and `develop` (if created)
+- ✅ Branch protection on `main` (and `develop` under gitflow only)
 - ✅ Topics (merges with existing)
 - ✅ GitHub Actions secrets (from vault, env, or interactive prompt)
 - ✅ CI/CD workflows (included in boilerplate)
-- ✅ `develop` branch (creates if absent)
+- ✅ `develop` branch (created if absent, gitflow only — trunk-based flow never creates it and leaves an existing one untouched; pass `--flow gitflow` to opt in)
 
 Safe to run multiple times — idempotent operations only.
 

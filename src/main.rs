@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod apply;
 mod checks;
 mod doctor;
+mod flow;
 mod github;
 mod sponsor_cmd;
 mod templates;
@@ -51,6 +52,10 @@ enum Command {
     New {
         #[arg(long)]
         dry_run: bool,
+        /// Branch flow: trunk (main only) or gitflow (main + develop).
+        /// When omitted, the wizard asks with trunk-based preselected.
+        #[arg(long, value_enum)]
+        flow: Option<flow::Flow>,
     },
     /// Configure an existing repository
     Apply {
@@ -58,6 +63,10 @@ enum Command {
         repo: Option<String>,
         #[arg(long)]
         dry_run: bool,
+        /// Branch flow: trunk (main only) or gitflow (main + develop).
+        /// When omitted, the preview asks with trunk-based preselected.
+        #[arg(long, value_enum)]
+        flow: Option<flow::Flow>,
     },
     /// Reconfigure ghscaff credentials (wipes vault and starts fresh)
     Config,
@@ -108,8 +117,13 @@ fn main() -> Result<()> {
 
     check_for_update();
     match cli.command {
-        None | Some(Command::New { .. }) => wizard::run(cli.dry_run),
-        Some(Command::Apply { repo, dry_run }) => apply::run_apply(repo.as_deref(), dry_run),
+        None => wizard::run(cli.dry_run, None),
+        Some(Command::New { flow, .. }) => wizard::run(cli.dry_run, flow),
+        Some(Command::Apply {
+            repo,
+            dry_run,
+            flow,
+        }) => apply::run_apply(repo.as_deref(), dry_run, flow),
         Some(Command::Config) => run_config(),
         Some(Command::Doctor { repo }) => doctor::run_doctor(repo.as_deref()),
         Some(Command::Update { .. }) => unreachable!("ghscaff update is handled above"),
@@ -206,6 +220,46 @@ mod tests {
     #[test]
     fn test_cli_sponsor_flag_requires_value() {
         assert!(Cli::try_parse_from(["ghscaff", "--sponsor"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_parses_new_flow_gitflow() {
+        let cli = Cli::try_parse_from(["ghscaff", "new", "--flow", "gitflow"]).unwrap();
+        match cli.command {
+            Some(Command::New { flow, .. }) => {
+                assert_eq!(flow, Some(flow::Flow::Gitflow));
+            }
+            _ => panic!("expected Command::New"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_new_flow_absent_by_default() {
+        let cli = Cli::try_parse_from(["ghscaff", "new"]).unwrap();
+        match cli.command {
+            Some(Command::New { flow, .. }) => {
+                assert_eq!(flow, None);
+            }
+            _ => panic!("expected Command::New"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_apply_flow_trunk() {
+        let cli =
+            Cli::try_parse_from(["ghscaff", "apply", "owner/repo", "--flow", "trunk"]).unwrap();
+        match cli.command {
+            Some(Command::Apply { repo, flow, .. }) => {
+                assert_eq!(repo.as_deref(), Some("owner/repo"));
+                assert_eq!(flow, Some(flow::Flow::Trunk));
+            }
+            _ => panic!("expected Command::Apply"),
+        }
+    }
+
+    #[test]
+    fn test_cli_rejects_invalid_flow() {
+        assert!(Cli::try_parse_from(["ghscaff", "new", "--flow", "main-only"]).is_err());
     }
 
     #[test]

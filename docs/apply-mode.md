@@ -22,12 +22,25 @@ ghscaff apply
   commits).
 - ✅ Labels enforced — creates missing, updates changed, **removes
   non-standard**.
-- ✅ Branch protection on `main` and `develop` (if created), with required status checks automatically derived from the CI workflow.
+- ✅ Branch protection on `main` (and `develop` under gitflow only), with required status checks automatically derived from the CI workflow.
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
 - ✅ Team access — optionally select teams and assign permissions interactively.
 - ✅ CI/CD workflows — included in the boilerplate.
-- ✅ `develop` branch — created if absent.
+- ✅ `develop` branch — created if absent, **gitflow only**. Under
+  trunk-based flow (the default) no `develop` branch is created, and an
+  existing one is left untouched.
+
+## Branch flow
+
+```bash
+ghscaff apply owner/repo --flow gitflow
+```
+
+Without `--flow`, the preview asks **Branch flow:**
+(`Trunk-based (main only)`, preselected, or `Gitflow (main + develop)`)
+before the confirmation. The preview reports
+`develop branch: not used (trunk-based)` under trunk-based flow.
 
 Safe to run multiple times: every operation is idempotent.
 

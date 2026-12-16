@@ -153,7 +153,7 @@ fn apply_develop_branch_step_skips_when_present() {
         has_develop: true,
         ..ctx_without_develop()
     };
-    apply_develop_branch_step(&target, &ctx).unwrap();
+    apply_develop_branch_step(&target, &ctx, Flow::Gitflow).unwrap();
     assert!(snapshot(&log).is_empty());
 }
 
@@ -172,7 +172,7 @@ fn apply_develop_branch_step_creates_when_missing() {
         }
     });
     let target = target_for(&url);
-    apply_develop_branch_step(&target, &ctx_without_develop()).unwrap();
+    apply_develop_branch_step(&target, &ctx_without_develop(), Flow::Gitflow).unwrap();
     assert!(has_call(
         &log,
         "GET",
@@ -186,7 +186,31 @@ fn apply_develop_branch_step_propagates_error() {
     let (url, _) =
         start_recording_mock_server(|_, _| (500, r#"{"message":"Server Error"}"#.to_string()));
     let target = target_for(&url);
-    assert!(apply_develop_branch_step(&target, &ctx_without_develop()).is_err());
+    assert!(apply_develop_branch_step(&target, &ctx_without_develop(), Flow::Gitflow).is_err());
+}
+
+#[test]
+fn apply_develop_branch_step_trunk_creates_nothing_when_missing() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected under trunk-based flow, got: {path}")
+    });
+    let target = target_for(&url);
+    apply_develop_branch_step(&target, &ctx_without_develop(), Flow::Trunk).unwrap();
+    assert!(snapshot(&log).is_empty());
+}
+
+#[test]
+fn apply_develop_branch_step_trunk_leaves_existing_develop_untouched() {
+    let (url, log) = start_recording_mock_server(|_, path| {
+        panic!("no requests expected under trunk-based flow, got: {path}")
+    });
+    let target = target_for(&url);
+    let ctx = ApplyContext {
+        has_develop: true,
+        ..ctx_without_develop()
+    };
+    apply_develop_branch_step(&target, &ctx, Flow::Trunk).unwrap();
+    assert!(snapshot(&log).is_empty());
 }
 
 // ── apply_topics_step ─────────────────────────────────────────────
@@ -590,7 +614,7 @@ fn run_apply_errors_without_token() {
     let prev_home = std::env::var_os("HOME");
     std::env::set_var("HOME", home.path());
 
-    let result = run_apply(Some("owner/repo"), false);
+    let result = run_apply(Some("owner/repo"), false, None);
 
     match prev_token {
         Some(value) => std::env::set_var("GITHUB_TOKEN", value),
@@ -604,7 +628,7 @@ fn run_apply_errors_without_token() {
 fn apply_changes_errors_when_prompt_unavailable() {
     let (url, _) = start_recording_mock_server(|_, _| not_found());
     let target = target_for(&url);
-    assert!(apply_changes(&target, &ctx_without_develop(), false).is_err());
+    assert!(apply_changes(&target, &ctx_without_develop(), false, Flow::Gitflow).is_err());
 }
 
 #[test]
@@ -613,7 +637,7 @@ fn apply_changes_dry_run_makes_no_requests() {
         panic!("no requests expected for a dry run, got: {path}")
     });
     let target = target_for(&url);
-    apply_changes(&target, &ctx_without_develop(), true).unwrap();
+    apply_changes(&target, &ctx_without_develop(), true, Flow::Trunk).unwrap();
     assert!(snapshot(&log).is_empty());
 }
 
@@ -623,7 +647,7 @@ fn apply_confirmed_aborts_when_declined() {
         panic!("no requests expected after declining, got: {path}")
     });
     let target = target_for(&url);
-    apply_confirmed(&target, &ctx_without_develop(), &[], false).unwrap();
+    apply_confirmed(&target, &ctx_without_develop(), &[], false, Flow::Gitflow).unwrap();
     assert!(snapshot(&log).is_empty());
 }
 
@@ -632,6 +656,6 @@ fn apply_confirmed_propagates_step_error() {
     let (url, log) =
         start_recording_mock_server(|_, _| (500, r#"{"message":"Server Error"}"#.to_string()));
     let target = target_for(&url);
-    assert!(apply_confirmed(&target, &ctx_without_develop(), &[], true).is_err());
+    assert!(apply_confirmed(&target, &ctx_without_develop(), &[], true, Flow::Gitflow).is_err());
     assert!(has_call(&log, "GET", "/repos/owner/repo/labels"));
 }

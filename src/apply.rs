@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use std::process::Command;
 
+use crate::flow::{self, Flow};
 use crate::github::{client::GithubClient, labels, repo, secrets, teams};
 
 #[allow(dead_code)]
@@ -277,12 +278,18 @@ impl ApplyTarget {
 }
 
 /// Print the "checking" line, fetch the repo state and show the summary.
-fn print_apply_preview(target: &ApplyTarget) -> Result<ApplyContext> {
+/// `--flow` skips the branch-flow prompt; otherwise the preview asks with
+/// trunk-based preselected, before the confirmation.
+fn print_apply_preview(
+    target: &ApplyTarget,
+    flow_override: Option<Flow>,
+) -> Result<(ApplyContext, Flow)> {
     println!(
         "  Checking existing repo... {}/{}",
         target.owner, target.repo_name
     );
     let ctx = get_repo_state(&target.client, &target.owner, &target.repo_name)?;
+    let flow = flow::resolve(flow_override)?;
 
     // Display summary
     println!();
@@ -310,7 +317,9 @@ fn print_apply_preview(target: &ApplyTarget) -> Result<ApplyContext> {
     });
 
     println!("  ◆ develop branch: {}", {
-        if ctx.has_develop {
+        if flow == Flow::Trunk {
+            "not used (trunk-based)"
+        } else if ctx.has_develop {
             "exists"
         } else {
             "would create"
@@ -325,7 +334,7 @@ fn print_apply_preview(target: &ApplyTarget) -> Result<ApplyContext> {
         }
     });
 
-    Ok(ctx)
+    Ok((ctx, flow))
 }
 
 /// Ask whether to grant org teams access and, if so, collect the selected
@@ -447,9 +456,11 @@ fn apply_branch_protection_step(target: &ApplyTarget) -> Result<()> {
     Ok(())
 }
 
-/// Step 3 — develop branch, when it doesn't exist yet.
-fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext) -> Result<()> {
-    if ctx.has_develop {
+/// Step 3 — develop branch, only under gitflow and when it doesn't exist
+/// yet. Under trunk-based flow an existing `develop` is left untouched:
+/// never created, never deleted, never protected.
+fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext, flow: Flow) -> Result<()> {
+    if flow != Flow::Gitflow || ctx.has_develop {
         return Ok(());
     }
     create_develop_branch(&target.client, &target.owner, &target.repo_name)?;
@@ -565,15 +576,20 @@ fn apply_missing_secrets_step(target: &ApplyTarget) -> Result<()> {
 }
 
 /// Main apply mode orchestrator
-pub fn run_apply(repo_arg: Option<&str>, dry_run: bool) -> Result<()> {
+pub fn run_apply(repo_arg: Option<&str>, dry_run: bool, flow_override: Option<Flow>) -> Result<()> {
     let target = ApplyTarget::resolve(repo_arg)?;
-    let ctx = print_apply_preview(&target)?;
-    apply_changes(&target, &ctx, dry_run)
+    let (ctx, flow) = print_apply_preview(&target, flow_override)?;
+    apply_changes(&target, &ctx, dry_run, flow)
 }
 
 /// The prompt-free remainder of [`run_apply`] after the preview: honour
 /// `dry_run`, then collect the team selection and the final confirmation.
-fn apply_changes(target: &ApplyTarget, ctx: &ApplyContext, dry_run: bool) -> Result<()> {
+fn apply_changes(
+    target: &ApplyTarget,
+    ctx: &ApplyContext,
+    dry_run: bool,
+    flow: Flow,
+) -> Result<()> {
     if dry_run {
         println!();
         println!("  [dry-run] No changes applied.");
@@ -588,7 +604,7 @@ fn apply_changes(target: &ApplyTarget, ctx: &ApplyContext, dry_run: bool) -> Res
         .with_default(true)
         .prompt()?;
 
-    apply_confirmed(target, ctx, &selected_teams, confirmed)
+    apply_confirmed(target, ctx, &selected_teams, confirmed, flow)
 }
 
 /// Run every apply step once the user confirmed; a declined confirmation
@@ -598,6 +614,7 @@ fn apply_confirmed(
     ctx: &ApplyContext,
     selected_teams: &[teams::TeamAccess],
     confirmed: bool,
+    flow: Flow,
 ) -> Result<()> {
     if !confirmed {
         println!("  Aborted.");
@@ -609,7 +626,7 @@ fn apply_confirmed(
     println!("  Applying changes...");
     apply_labels_step(target)?;
     apply_branch_protection_step(target)?;
-    apply_develop_branch_step(target, ctx)?;
+    apply_develop_branch_step(target, ctx, flow)?;
     apply_topics_step(target)?;
     apply_team_access_step(target, selected_teams)?;
     apply_missing_secrets_step(target)?;

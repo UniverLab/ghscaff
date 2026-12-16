@@ -15,7 +15,9 @@ Running `ghscaff` (or `ghscaff new`) starts a conversational wizard with
    (pull, triage, push, admin).
 4. **Language / template** — choose a boilerplate (Rust today; more
    languages coming).
-5. **Branches** — default branch, optional `develop` branch.
+5. **Branches** — default branch, then **Branch flow**:
+   `Trunk-based (main only)` (preselected) or `Gitflow (main + develop)`.
+   Pass `--flow trunk|gitflow` to skip this prompt.
 6. **Features** — LICENSE, standard labels.
 7. **Review & confirm** — verify all settings before creation.
 
@@ -27,8 +29,9 @@ Ghscaff then performs the full setup automatically:
 - Commits all boilerplate files in a **single atomic commit**
   (`chore: init repository`) — no noisy per-file commits.
 - Applies [branch protection](templates-and-conventions.md#branch-protection)
-  to `main` (and `develop` if created), with required status checks
-  automatically derived from the CI workflow.
+  to `main` (and `develop` under gitflow only), with required status checks
+  automatically derived from the CI workflow. Under trunk-based flow no
+  `develop` branch is created or protected.
 - Adds the selected teams with their assigned permissions.
 - Enforces the [standard label set](templates-and-conventions.md#standard-labels)
   — creates missing, updates changed, removes non-standard.
