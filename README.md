@@ -219,6 +219,7 @@ The wizard guides you through **7 interactive steps**:
 
 Then **automatically**:
 - Creates the repository
+- Subscribes you to the repository (`--no-watch` skips this)
 - Commits all boilerplate files in a single atomic commit (`chore: init repository`)
 - Applies branch protection to main (and develop under gitflow only), with required status checks automatically derived from the CI workflow. Under trunk-based flow no `develop` branch is created or protected
 - Requires verified signed commits on main (and develop under gitflow only) — never on feature branches, since headless loop committers may have no usable signing key while GitHub already signs squash merges. `doctor` warns when the branch or your account (no SSH signing key registered) is not ready for this
@@ -250,6 +251,7 @@ Applies:
 - ✅ GitHub Actions secrets (from vault, env, or interactive prompt)
 - ✅ CI/CD workflows (included in boilerplate)
 - ✅ `develop` branch (created if absent, gitflow only — trunk-based flow never creates it and leaves an existing one untouched; pass `--flow gitflow` to opt in)
+- ✅ Watch — subscribes you to the repository (`--no-watch` skips this)
 
 Safe to run multiple times — idempotent operations only.
 
