@@ -253,7 +253,7 @@ Applies:
 - ✅ Atomic single commit with all boilerplate files (no individual file commits)
 - ✅ Labels enforced (creates missing, updates changed, **removes non-standard**)
 - ✅ Branch protection on `main` (and `develop` under gitflow only)
-- ✅ Signed commits required on `main` (`--no-signed-commits` skips this)
+- ✅ Signed commits required on `main` (and `develop` under gitflow only; `--no-signed-commits` skips this)
 - ✅ Topics (merges with existing)
 - ✅ GitHub Actions secrets (from vault, env, or interactive prompt — stored in `production` when a workflow uses `environment: production`)
 - ✅ Production environment (created with you as required reviewer and a `main`-only policy, only when a workflow uses `environment: production`)

@@ -61,7 +61,7 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 |---|---|
 | `--flow trunk\|gitflow` | Branch flow, as for `new` (under `--yes` it defaults to `trunk`). |
 | `--team SLUG:PERMISSION` | Team access, repeatable, as for `new`. Replaces the team-selection prompts; without it, `--yes` adds no team. |
-| `--no-signed-commits` | Skip requiring verified signed commits on `main` (default: signed commits are enforced). |
+| `--no-signed-commits` | Skip requiring verified signed commits on `main` (and on `develop` under gitflow; default: signed commits are enforced). |
 | `--no-watch` | Skip subscribing you to the repository (default: you are subscribed so issues and pull requests go seen). |
 
 ## `uninstall`
