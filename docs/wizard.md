@@ -66,8 +66,10 @@ Ghscaff then performs the full setup automatically:
 - Enables the [security features](apply-mode.md#security) — vulnerability
   alerts, automated security fixes, secret scanning (+ push protection on
   public repositories) and CodeQL default setup (when the repository has
-  a supported language). Each is enabled only when it is off; a `403`
-  or `422` prints `⚠ <feature> skipped (<status>)` and setup continues.
+  a supported language). Each is enabled only when it is off; when a
+  feature answers `403` or `422` while it is read or enabled, setup
+  prints `⚠ <feature> skipped (<status>: <reason>)` and continues with
+  the next feature and the next step.
 - Adds the selected teams with their assigned permissions.
 - Enforces the [standard label set](templates-and-conventions.md#standard-labels)
   — creates missing, updates changed, removes non-standard.
