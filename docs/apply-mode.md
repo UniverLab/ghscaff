@@ -22,13 +22,17 @@ ghscaff apply
   commits).
 - ✅ Labels enforced — creates missing, updates changed, **removes
   non-standard**.
-- ✅ Branch protection on `main`, with required status checks automatically derived from the CI workflow.
-- ✅ Signed commits required on `main` (verified signatures), applied
-  only after branch protection succeeds — never on feature branches,
-  since headless loop committers may have no usable signing key while
-  GitHub already signs squash merges. A `403` prints
-  `⚠ Signed commits requirement skipped (403 Forbidden)` and the run
-  continues. Pass `--no-signed-commits` to skip this.
+- ✅ Branch protection on `main` — and on `develop` under gitflow —
+  with required status checks automatically derived from the CI workflow
+  (both branches carry the same checks). Each protection line names its
+  branch. A refused protection prints a warning and the run continues,
+  with no signed-commit requirement on the refused branch.
+- ✅ Signed commits required on `main` (and on `develop` under gitflow;
+  verified signatures), applied only after branch protection succeeds —
+  never on feature branches, since headless loop committers may have no
+  usable signing key while GitHub already signs squash merges. A `403`
+  prints `⚠ Signed commits requirement skipped (403 Forbidden)` and the
+  run continues. Pass `--no-signed-commits` to skip this.
 - ✅ Topics — merged with existing ones.
 - ✅ GitHub Actions secrets — from vault, env, or interactive prompt.
   Only asked for when a workflow file uses `secrets.<NAME>`; marker files
@@ -45,9 +49,10 @@ ghscaff apply
   and the run continues. With `--dry-run` nothing is called.
 - ✅ Team access — optionally select teams and assign permissions interactively.
 - ✅ CI/CD workflows — included in the boilerplate.
-- ✅ `develop` branch — created if absent, **gitflow only**. Under
+- ✅ `develop` branch — created if absent and protected like `main`
+  (same required checks plus signed commits), **gitflow only**. Under
   trunk-based flow (the default) no `develop` branch is created, and an
-  existing one is left untouched.
+  existing one is left untouched: never created, deleted or protected.
 - ✅ Security — vulnerability alerts, automated security fixes, secret
   scanning (+ push protection) and CodeQL default setup, each enabled
   only when it is off (see [Security](#security)).

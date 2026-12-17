@@ -9,7 +9,9 @@
 //! `cargo test </dev/null`.
 
 use super::*;
-use crate::github::test_utils::{env_lock, mock_client, start_recording_mock_server};
+use crate::github::test_utils::{
+    env_lock, mock_client, start_body_recording_mock_server, start_recording_mock_server,
+};
 use std::sync::{Arc, Mutex};
 
 type CallLog = Arc<Mutex<Vec<(String, String)>>>;
@@ -96,7 +98,7 @@ fn apply_labels_step_propagates_list_error() {
     assert!(has_call(&log, "GET", "/repos/owner/repo/labels"));
 }
 
-// ── apply_branch_protection_step ──────────────────────────────────
+// ── protect_one_branch ────────────────────────────────────────────
 
 fn branch_protection_handler(put_status: u16) -> impl Fn(&str, &str) -> (u16, String) {
     move |method, path| {
@@ -114,10 +116,11 @@ fn branch_protection_handler(put_status: u16) -> impl Fn(&str, &str) -> (u16, St
 }
 
 #[test]
-fn apply_branch_protection_step_puts_protection() {
+fn protect_one_branch_puts_protection() {
     let (url, log) = start_recording_mock_server(branch_protection_handler(200));
     let target = target_for(&url);
-    apply_branch_protection_step(&target, false).unwrap();
+    protection::protect_one_branch(&target, "main", &required_contexts_for(&target), false)
+        .unwrap();
     assert!(has_call(
         &log,
         "GET",
@@ -131,10 +134,11 @@ fn apply_branch_protection_step_puts_protection() {
 }
 
 #[test]
-fn apply_branch_protection_step_survives_error() {
+fn protect_one_branch_survives_error() {
     let (url, log) = start_recording_mock_server(branch_protection_handler(500));
     let target = target_for(&url);
-    apply_branch_protection_step(&target, false).unwrap();
+    protection::protect_one_branch(&target, "main", &required_contexts_for(&target), false)
+        .unwrap();
     assert!(has_call(
         &log,
         "PUT",
@@ -167,10 +171,11 @@ fn signing_handler(signing_status: u16) -> impl Fn(&str, &str) -> (u16, String) 
 }
 
 #[test]
-fn apply_branch_protection_step_posts_required_signatures_for_main() {
+fn protect_one_branch_posts_required_signatures_for_main() {
     let (url, log) = start_recording_mock_server(signing_handler(200));
     let target = target_for(&url);
-    apply_branch_protection_step(&target, false).unwrap();
+    protection::protect_one_branch(&target, "main", &required_contexts_for(&target), false)
+        .unwrap();
     assert!(has_call(
         &log,
         "POST",
@@ -179,10 +184,10 @@ fn apply_branch_protection_step_posts_required_signatures_for_main() {
 }
 
 #[test]
-fn apply_branch_protection_step_flag_sends_nothing() {
+fn protect_one_branch_flag_sends_nothing() {
     let (url, log) = start_recording_mock_server(signing_handler(200));
     let target = target_for(&url);
-    apply_branch_protection_step(&target, true).unwrap();
+    protection::protect_one_branch(&target, "main", &required_contexts_for(&target), true).unwrap();
     assert!(
         !snapshot(&log)
             .iter()
@@ -198,7 +203,7 @@ fn apply_branch_protection_step_flag_sends_nothing() {
 }
 
 #[test]
-fn apply_branch_protection_step_skipped_protection_sends_no_signing() {
+fn protect_one_branch_skipped_protection_sends_no_signing() {
     let (url, log) = start_recording_mock_server(|method, path| {
         if method == "GET" && path.contains("/git/ref/heads/main") {
             (
@@ -212,7 +217,8 @@ fn apply_branch_protection_step_skipped_protection_sends_no_signing() {
         }
     });
     let target = target_for(&url);
-    apply_branch_protection_step(&target, false).unwrap();
+    protection::protect_one_branch(&target, "main", &required_contexts_for(&target), false)
+        .unwrap();
     assert!(
         !snapshot(&log)
             .iter()
@@ -223,10 +229,11 @@ fn apply_branch_protection_step_skipped_protection_sends_no_signing() {
 }
 
 #[test]
-fn apply_branch_protection_step_signing_forbidden_continues_to_later_steps() {
+fn protect_one_branch_signing_forbidden_continues_to_later_steps() {
     let (url, log) = start_recording_mock_server(signing_handler(403));
     let target = target_for(&url);
-    apply_branch_protection_step(&target, false).unwrap();
+    protection::protect_one_branch(&target, "main", &required_contexts_for(&target), false)
+        .unwrap();
     apply_topics_step(&target).unwrap();
     assert!(has_call(
         &log,
@@ -234,6 +241,259 @@ fn apply_branch_protection_step_signing_forbidden_continues_to_later_steps() {
         "/repos/owner/repo/branches/main/protection/required_signatures"
     ));
     assert!(has_call(&log, "PUT", "/repos/owner/repo/topics"));
+}
+
+// ── gitflow develop protection (apply_confirmed) ────────────────────
+
+const GITFLOW_CI_YML: &str =
+    "name: CI\non: push\njobs:\n  build:\n    uses: ./.github/workflows/reusable.yml\n";
+const GITFLOW_REUSABLE_YML: &str =
+    "name: reusable\non: workflow_call\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+
+/// File response for a workflow source, mirroring `secrets_handler`.
+fn workflow_file_response(content: &str) -> (u16, String) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let encoded = STANDARD.encode(content.as_bytes());
+    (
+        200,
+        format!(r#"{{"content":"{encoded}","encoding":"base64"}}"#),
+    )
+}
+
+/// Full-flow responses for gitflow `apply_confirmed` tests: everything
+/// `full_apply_handler` serves plus the `develop` branch endpoints, with a
+/// CI workflow whose local reusable call yields one required check.
+fn gitflow_response(method: &str, path: &str, develop_protection: u16) -> (u16, String) {
+    if method == "GET" && path.contains("/git/ref/heads/develop") {
+        (
+            200,
+            r#"{"ref":"refs/heads/develop","object":{"sha":"def456"}}"#.to_string(),
+        )
+    } else if method == "POST" && path.contains("/git/refs") {
+        (201, r#"{"ref":"refs/heads/develop"}"#.to_string())
+    } else if method == "PUT" && path.contains("/branches/develop/protection") {
+        (develop_protection, "{}".to_string())
+    } else if method == "POST" && path.contains("/required_signatures") {
+        (200, "{}".to_string())
+    } else if method == "GET" && path.ends_with("/contents/.github/workflows") {
+        (
+            200,
+            r#"[{"name":"ci.yml","path":".github/workflows/ci.yml","type":"file"},{"name":"reusable.yml","path":".github/workflows/reusable.yml","type":"file"}]"#.to_string(),
+        )
+    } else if method == "GET" && path.contains("/contents/") && path.contains("workflows") {
+        if path.contains("reusable") {
+            workflow_file_response(GITFLOW_REUSABLE_YML)
+        } else {
+            workflow_file_response(GITFLOW_CI_YML)
+        }
+    } else {
+        full_apply_handler(method, path)
+    }
+}
+
+#[test]
+fn apply_confirmed_gitflow_protects_newly_created_develop() {
+    let (url, log) = start_recording_mock_server(|m, p| gitflow_response(m, p, 200));
+    let target = target_for(&url);
+    apply_confirmed(
+        &target,
+        &ctx_without_develop(),
+        &[],
+        true,
+        Flow::Gitflow,
+        false,
+        false,
+    )
+    .unwrap();
+    let calls = snapshot(&log);
+    assert!(
+        has_call(&log, "POST", "/repos/owner/repo/git/refs"),
+        "develop must be created: {calls:?}"
+    );
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/develop/protection"),
+        "develop must be protected: {calls:?}"
+    );
+    assert!(
+        has_call(
+            &log,
+            "POST",
+            "/repos/owner/repo/branches/develop/protection/required_signatures"
+        ),
+        "develop must require signed commits: {calls:?}"
+    );
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/main/protection"),
+        "main must still be protected: {calls:?}"
+    );
+    let created = calls
+        .iter()
+        .position(|(m, p)| m == "POST" && p.contains("/git/refs"))
+        .unwrap();
+    let protected = calls
+        .iter()
+        .position(|(m, p)| m == "PUT" && p.contains("/branches/develop/protection"))
+        .unwrap();
+    assert!(
+        created < protected,
+        "develop must exist before it is protected: {calls:?}"
+    );
+}
+
+#[test]
+fn apply_confirmed_gitflow_protects_preexisting_develop() {
+    let (url, log) = start_recording_mock_server(|m, p| gitflow_response(m, p, 200));
+    let target = target_for(&url);
+    let ctx = ApplyContext {
+        has_develop: true,
+        ..ctx_without_develop()
+    };
+    apply_confirmed(&target, &ctx, &[], true, Flow::Gitflow, false, false).unwrap();
+    let calls = snapshot(&log);
+    assert!(
+        !calls
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("/git/refs")),
+        "an existing develop must not be recreated: {calls:?}"
+    );
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/develop/protection"),
+        "an existing develop must still be protected: {calls:?}"
+    );
+    assert!(
+        has_call(
+            &log,
+            "POST",
+            "/repos/owner/repo/branches/develop/protection/required_signatures"
+        ),
+        "an existing develop must require signed commits: {calls:?}"
+    );
+}
+
+#[test]
+fn apply_confirmed_gitflow_develop_protection_refused_warns_and_continues() {
+    for status in [403u16, 500] {
+        let (url, log) = start_recording_mock_server(move |m, p| gitflow_response(m, p, status));
+        let target = target_for(&url);
+        apply_confirmed(
+            &target,
+            &ctx_without_develop(),
+            &[],
+            true,
+            Flow::Gitflow,
+            false,
+            false,
+        )
+        .unwrap();
+        let calls = snapshot(&log);
+        assert!(
+            has_call(&log, "PUT", "/repos/owner/repo/branches/develop/protection"),
+            "refused ({status}) protection must still be attempted: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|(m, p)| m == "POST"
+                && p.contains("/branches/develop/protection/required_signatures")),
+            "a refused branch gets no signing requirement ({status}): {calls:?}"
+        );
+        assert!(
+            has_call(&log, "PUT", "/repos/owner/repo/topics"),
+            "remaining steps must still run ({status}): {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn apply_confirmed_gitflow_no_signed_commits_skips_develop_signing() {
+    let (url, log) = start_recording_mock_server(|m, p| gitflow_response(m, p, 200));
+    let target = target_for(&url);
+    apply_confirmed(
+        &target,
+        &ctx_without_develop(),
+        &[],
+        true,
+        Flow::Gitflow,
+        false,
+        true,
+    )
+    .unwrap();
+    let calls = snapshot(&log);
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/develop/protection"),
+        "protection still applies with --no-signed-commits: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("required_signatures")),
+        "no signing request with --no-signed-commits: {calls:?}"
+    );
+}
+
+#[test]
+fn apply_confirmed_trunk_never_touches_develop() {
+    let (url, log) = start_recording_mock_server(|m, p| gitflow_response(m, p, 200));
+    let target = target_for(&url);
+    let ctx = ApplyContext {
+        has_develop: true,
+        ..ctx_without_develop()
+    };
+    apply_confirmed(&target, &ctx, &[], true, Flow::Trunk, false, false).unwrap();
+    let calls = snapshot(&log);
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/branches/main/protection"),
+        "main must still be protected: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|(_, p)| p.contains("develop")),
+        "trunk flow must not touch develop: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(m, p)| m == "POST" && p.contains("/git/refs")),
+        "trunk flow must not create branches: {calls:?}"
+    );
+}
+
+#[test]
+fn apply_confirmed_gitflow_develop_shares_mains_required_checks() {
+    let (url, log) = start_body_recording_mock_server(|m, p, _| gitflow_response(m, p, 200));
+    let target = target_for(&url);
+    apply_confirmed(
+        &target,
+        &ctx_without_develop(),
+        &[],
+        true,
+        Flow::Gitflow,
+        false,
+        false,
+    )
+    .unwrap();
+    let calls = log.lock().unwrap().clone();
+    let contexts = |branch: &str| {
+        let want = format!("/branches/{branch}/protection");
+        let (_, _, body) = calls
+            .iter()
+            .find(|(m, p, _)| m == "PUT" && p.contains(want.as_str()))
+            .unwrap_or_else(|| panic!("missing PUT {branch} protection: {calls:?}"));
+        let json: serde_json::Value = serde_json::from_str(body).unwrap();
+        json["required_status_checks"]["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        contexts("main"),
+        vec!["build / test".to_string()],
+        "unexpected main contexts: {calls:?}"
+    );
+    assert_eq!(
+        contexts("develop"),
+        contexts("main"),
+        "develop must carry main's required checks: {calls:?}"
+    );
 }
 
 // ── apply_develop_branch_step ─────────────────────────────────────

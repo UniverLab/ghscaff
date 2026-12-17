@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use std::process::Command;
 
 use crate::flow::{self, Flow};
-use crate::github::{client::GithubClient, labels, repo, secrets, signing, teams, watch};
+use crate::github::{client::GithubClient, labels, repo, secrets, teams, watch};
 use secrets_detect::detect_template_secrets;
 
 #[allow(dead_code)]
@@ -415,11 +415,11 @@ fn apply_labels_step(target: &ApplyTarget) -> Result<()> {
     Ok(())
 }
 
-/// Step 2 — branch protection (always applied to ensure the correct config).
-/// Required contexts are derived from the repo's live workflow files, never
-/// hardcoded, so a renamed job can't leave a required check pointing at a
-/// name nothing will ever report.
-fn apply_branch_protection_step(target: &ApplyTarget, no_signed_commits: bool) -> Result<()> {
+/// Required status-check contexts, derived from the repo's live workflow
+/// files, never hardcoded, so a renamed job can't leave a required check
+/// pointing at a name nothing will ever report. Derived once per run so
+/// every protected branch carries the same checks.
+fn required_contexts_for(target: &ApplyTarget) -> Vec<String> {
     let workflow_files = crate::github::contents::fetch_workflow_sources(
         &target.client,
         &target.owner,
@@ -430,43 +430,10 @@ fn apply_branch_protection_step(target: &ApplyTarget, no_signed_commits: bool) -
         .iter()
         .map(|(path, content)| crate::checks::WorkflowSource { path, content })
         .collect();
-    let required_contexts = crate::checks::derive_required_contexts(&workflow_sources);
-    match crate::github::branches::apply_branch_protection(
-        &target.client,
-        &target.owner,
-        &target.repo_name,
-        "main",
-        &required_contexts,
-    ) {
-        Ok(()) => {
-            println!("  ✓ Branch protection applied");
-            // Signed commits stay on the long-lived branches only: feature
-            // branches are excluded because headless loop committers may
-            // have no usable signing key.
-            signing::ensure_signed_commits(
-                &target.client,
-                &target.owner,
-                &target.repo_name,
-                "main",
-                no_signed_commits,
-            );
-        }
-        Err(e) => {
-            let msg = format!("{e:#}");
-            if msg.contains("403") {
-                println!("  ⚠ Branch protection skipped (403 Forbidden)");
-                println!("    Possible causes:");
-                println!("    • Private repo on a free org plan (requires GitHub Team)");
-                println!("    • Token not authorized for this organization");
-            } else {
-                println!("  ⚠ Branch protection failed: {msg}");
-            }
-        }
-    }
-    Ok(())
+    crate::checks::derive_required_contexts(&workflow_sources)
 }
 
-/// Step 3 — develop branch, only under gitflow and when it doesn't exist
+/// Step 2 — develop branch, only under gitflow and when it doesn't exist
 /// yet. Under trunk-based flow an existing `develop` is left untouched:
 /// never created, never deleted, never protected.
 fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext, flow: Flow) -> Result<()> {
@@ -478,7 +445,7 @@ fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext, flow: Flo
     Ok(())
 }
 
-/// Step 4 — merge the scaffold topics into the repo's topic list.
+/// Step 3 — merge the scaffold topics into the repo's topic list.
 fn apply_topics_step(target: &ApplyTarget) -> Result<()> {
     match merge_topics(
         &target.client,
@@ -501,7 +468,7 @@ fn apply_topics_step(target: &ApplyTarget) -> Result<()> {
     Ok(())
 }
 
-/// Step 5 — grant the teams selected earlier access to the repo.
+/// Step 4 — grant the teams selected earlier access to the repo.
 fn apply_team_access_step(
     target: &ApplyTarget,
     selected_teams: &[teams::TeamAccess],
@@ -535,7 +502,7 @@ fn apply_team_access_step(
     Ok(())
 }
 
-/// Step 6 — secrets from the template (detected from the repo's marker
+/// Step 5 — secrets from the template (detected from the repo's marker
 /// files), skipping the ones the repo already has or its organization
 /// provides. Under `--yes` a missing vault value is skipped with a
 /// warning, never prompted. When the repo uses the `production`
@@ -730,9 +697,18 @@ fn apply_confirmed(
     println!();
     println!("  Applying changes...");
     apply_labels_step(target)?;
-    apply_branch_protection_step(target, no_signed_commits)?;
-    crate::github::security::ensure_all(&target.client, &target.owner, &target.repo_name, false)?;
+    // `develop` is created before any protection so the branch exists when
+    // it is protected — whether it was just created or already existed.
     apply_develop_branch_step(target, ctx, flow)?;
+    // Branch protection (always applied to ensure the correct config), with
+    // the contexts derived once so `main` and `develop` carry the same
+    // required checks. Under trunk-based flow only `main` is protected.
+    let required_contexts = required_contexts_for(target);
+    protection::protect_one_branch(target, "main", &required_contexts, no_signed_commits)?;
+    if flow == Flow::Gitflow {
+        protection::protect_one_branch(target, "develop", &required_contexts, no_signed_commits)?;
+    }
+    crate::github::security::ensure_all(&target.client, &target.owner, &target.repo_name, false)?;
     apply_topics_step(target)?;
     apply_team_access_step(target, selected_teams)?;
     production::apply_production_environment_step(target)?;
@@ -785,6 +761,7 @@ fn create_develop_branch(client: &GithubClient, owner: &str, repo_name: &str) ->
 }
 
 mod production;
+mod protection;
 mod secrets_detect;
 
 #[cfg(test)]
