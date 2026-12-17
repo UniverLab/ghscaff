@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,6 +9,7 @@ mod flow;
 mod github;
 mod sponsor_cmd;
 mod templates;
+mod uninstall;
 mod updater;
 mod vault;
 mod wizard;
@@ -146,6 +147,13 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Remove `~/.ghscaff` and the running binary (asks first, default NO)
+    ///
+    /// `--dry-run` only lists the paths. `--yes` skips the prompt. With no
+    /// terminal and no `--yes`, it deletes nothing and exits non-zero.
+    /// A cargo install only removes `~/.ghscaff` and prints the
+    /// `cargo uninstall` line instead of deleting the binary.
+    Uninstall {},
 }
 
 fn main() -> Result<()> {
@@ -168,6 +176,26 @@ fn main() -> Result<()> {
             &updater::RealFetcher::new(),
             &updater::RealDownloader,
         )?;
+        std::process::exit(code);
+    }
+
+    if matches!(&cli.command, Some(Command::Uninstall {})) {
+        let dir = uninstall::data_dir()?;
+        let exe = std::env::current_exe().context("failed to locate ghscaff executable")?;
+        let cargo_bin = updater::cargo_install_root();
+        let deps = uninstall::UninstallDeps {
+            dir: &dir,
+            exe: &exe,
+            cargo_bin: cargo_bin.as_deref(),
+            confirm: &|| {
+                inquire::Confirm::new("Delete the paths listed above?")
+                    .with_default(false)
+                    .prompt()
+                    .unwrap_or(false)
+            },
+            is_terminal: std::io::IsTerminal::is_terminal(&std::io::stdin()),
+        };
+        let code = uninstall::run_uninstall(cli.dry_run, cli.yes, &deps)?;
         std::process::exit(code);
     }
 
@@ -225,6 +253,7 @@ fn main() -> Result<()> {
         Some(Command::Config) => run_config(),
         Some(Command::Doctor { repo }) => doctor::run_doctor(repo.as_deref()),
         Some(Command::Update { .. }) => unreachable!("ghscaff update is handled above"),
+        Some(Command::Uninstall {}) => unreachable!("ghscaff uninstall is handled above"),
     }
 }
 
@@ -498,6 +527,22 @@ mod tests {
         let cli = Cli::try_parse_from(["ghscaff", "--dry-run", "update"]).unwrap();
         assert!(cli.dry_run, "global --dry-run is set before the subcommand");
         assert!(matches!(cli.command, Some(Command::Update { .. })));
+    }
+
+    #[test]
+    fn test_cli_parses_uninstall() {
+        let cli = Cli::try_parse_from(["ghscaff", "uninstall"]).unwrap();
+        assert!(!cli.yes, "--yes defaults to false");
+        assert!(!cli.dry_run, "--dry-run defaults to false");
+        assert!(matches!(cli.command, Some(Command::Uninstall {})));
+    }
+
+    #[test]
+    fn test_cli_parses_uninstall_yes_dry_run() {
+        let cli = Cli::try_parse_from(["ghscaff", "uninstall", "--yes", "--dry-run"]).unwrap();
+        assert!(cli.yes, "global --yes is set");
+        assert!(cli.dry_run, "global --dry-run is set");
+        assert!(matches!(cli.command, Some(Command::Uninstall {})));
     }
 
     #[test]

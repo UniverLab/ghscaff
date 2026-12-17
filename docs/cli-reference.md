@@ -22,6 +22,7 @@ Running `ghscaff` with no command starts the creation wizard (same as
 | `ghscaff doctor [owner/repo]` | Verify that required status checks can be satisfied (auto-detected from git remote if omitted), then report repository hygiene |
 | `ghscaff config` | Reconfigure credentials — wipes the vault and starts fresh |
 | `ghscaff update [--check] [--yes]` | Update to the latest stable release; asks first unless `--yes` is given. Exit codes: 0 = up to date (or installed / declined / cargo refusal), 1 = update available (`--check`), 2 = update check could not be completed (cause on stderr; also applies to plain `update`). `--dry-run` behaves like `--check`: it reports and never downloads or installs. |
+| `ghscaff uninstall [--yes] [--dry-run]` | Remove `~/.ghscaff` and the running binary; asks first (default NO). `--dry-run` only lists the paths. With no terminal and no `--yes`, it deletes nothing and exits non-zero naming `--yes`. A cargo install only removes `~/.ghscaff` and prints the `cargo uninstall` line. |
 
 ## Global flags
 
@@ -62,6 +63,20 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 | `--team SLUG:PERMISSION` | Team access, repeatable, as for `new`. Replaces the team-selection prompts; without it, `--yes` adds no team. |
 | `--no-signed-commits` | Skip requiring verified signed commits on `main` (default: signed commits are enforced). |
 | `--no-watch` | Skip subscribing you to the repository (default: you are subscribed so issues and pull requests go seen). |
+
+## `uninstall`
+
+`ghscaff uninstall` lists the full paths it will delete — `~/.ghscaff`
+(the vault and the boilerplate cache) and the running binary — then asks
+`Delete the paths listed above? [y/N]` (default NO). `--yes` skips the
+prompt; `--dry-run` only prints the list and deletes nothing. With no
+terminal and no `--yes`, it deletes nothing and exits non-zero naming
+`--yes`. A path that does not exist is skipped; a path that cannot be
+deleted names that path and exits non-zero. A binary installed with cargo
+is never deleted: only `~/.ghscaff` is removed and the command prints
+`cargo uninstall ghscaff`. Afterwards it notes that the GitHub token still
+exists and where to revoke it (`https://github.com/settings/tokens`); the
+token itself is never printed.
 
 ## `doctor`
 

@@ -504,7 +504,7 @@ pub fn download_verify_extract_with(
 
 // ── Cargo-managed detection ─────────────────────────────────────
 
-fn resolve_cargo_root(
+pub(crate) fn resolve_cargo_root(
     install_root_env: Option<String>,
     cargo_home_env: Option<String>,
     home_dir: Option<PathBuf>,
@@ -518,7 +518,7 @@ fn resolve_cargo_root(
     home_dir.map(|h| h.join(".cargo"))
 }
 
-fn cargo_install_root() -> Option<PathBuf> {
+pub(crate) fn cargo_install_root() -> Option<PathBuf> {
     resolve_cargo_root(
         std::env::var("CARGO_INSTALL_ROOT").ok(),
         std::env::var("CARGO_HOME").ok(),
@@ -528,7 +528,7 @@ fn cargo_install_root() -> Option<PathBuf> {
 
 /// Both paths are canonicalized; an uncanonicalizable path (missing exe, an
 /// unresolvable root) is *not* cargo-managed rather than guessed.
-fn is_cargo_managed_with_root(exe_path: &Path, root: Option<PathBuf>) -> bool {
+pub(crate) fn is_cargo_managed_with_root(exe_path: &Path, root: Option<PathBuf>) -> bool {
     let Some(root) = root else {
         return false;
     };

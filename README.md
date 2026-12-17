@@ -126,9 +126,15 @@ GHSCAFF_NO_UPDATE_CHECK=1 ghscaff
 ### Uninstall
 
 ```bash
-rm -f ~/.local/bin/ghscaff         # ghscaff binary
-rm -rf ~/.ghscaff/                 # boilerplate cache + encrypted vault
+ghscaff uninstall              # lists ~/.ghscaff + the running binary, asks [y/N] (default NO)
+ghscaff uninstall --yes        # skip the prompt
+ghscaff uninstall --dry-run    # only list the paths, delete nothing
 ```
+
+If the binary was installed with cargo, `ghscaff uninstall` only removes
+`~/.ghscaff` and prints `cargo uninstall ghscaff` instead of deleting the
+binary. Your GitHub token still exists afterwards — revoke it at
+`https://github.com/settings/tokens` if you no longer use it.
 
 ---
 
