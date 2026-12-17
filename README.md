@@ -6,7 +6,7 @@
   <a href="https://github.com/UniverLab/ghscaff/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/UniverLab/ghscaff/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI"/></a>
   <a href="https://crates.io/crates/ghscaff"><img src="https://img.shields.io/crates/v/ghscaff?style=for-the-badge&logo=rust&logoColor=white" alt="Crates.io"/></a>
   <img src="https://img.shields.io/badge/Status-Active-27AE60?style=for-the-badge" alt="Status"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2E8B57?style=for-the-badge" alt="License"/></a>
+  <a href="#license"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2E8B57?style=for-the-badge" alt="License"/></a>
 </p>
 
 Interactive CLI wizard for creating and configuring GitHub repositories. One binary, zero runtime dependencies.
@@ -30,7 +30,7 @@ Interactive CLI wizard for creating and configuring GitHub repositories. One bin
 - **🛡️ Branch protection** — Enforce reviews, status checks (auto-derived from CI workflows), and workflow validation
 - **💰 Sponsor button** — Enable GitHub Sponsors on new or existing repositories
 - **🏥 Doctor** — Validate that required status checks can be satisfied
-- **🚀 Language templates** — Rust (v1), Python/Node.js/Java coming soon
+- **🚀 Language templates** — Rust, Python module and Python FastAPI
 - **📝 Boilerplate files** — README, Cargo.toml, CI/CD workflows, LICENSE
 - **🔑 Template secrets** — Automatically configures required GitHub Actions secrets per template
 - **⬆️ Explicit updates** — `ghscaff update` replaces the running binary, but only after asking (default: no). Binaries installed with `cargo install` are never touched — use `cargo install --force ghscaff` instead.
@@ -360,7 +360,7 @@ For the Rust template:
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Releases up to 0.7.2 were published under MIT only.
 
 ---
 
