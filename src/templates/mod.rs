@@ -1,5 +1,6 @@
 mod agent_registry;
 mod agentic;
+pub(crate) mod license_render;
 pub mod rust;
 
 use anyhow::{Context, Result};
@@ -21,10 +22,12 @@ fn module_name(name: &str) -> String {
 
 /// SPDX identifier rendered by the `{{license}}` placeholder. The wizard
 /// stores the choice as a display string; `GPL-3.0` is not an SPDX id, so it
-/// maps to `GPL-3.0-only`. `None` (no license chosen) renders empty.
+/// maps to `GPL-3.0-only`. The dual choice is already an SPDX expression and
+/// renders unchanged. `None` (no license chosen) renders empty.
 fn license_spdx_id(license: Option<&str>) -> &str {
     match license {
         Some("GPL-3.0") => "GPL-3.0-only",
+        Some("MIT OR Apache-2.0") => "MIT OR Apache-2.0",
         Some(other) => other,
         None => "",
     }
@@ -161,6 +164,16 @@ impl LanguageTemplate for RemoteTemplate {
             };
             let content = self.apply_placeholders(&raw, name, description, owner, spdx);
             let path = self.apply_placeholders(&rel, name, description, owner, spdx);
+            let mut content = content;
+            if let Some(choice) = license {
+                let created = license_render::created_license_files(Some(choice));
+                content = license_render::rewrite_chosen_manifest(
+                    &language, &path, content, spdx, &created,
+                );
+                if path == "README.md" {
+                    content = license_render::rewrite_readme_license(content, choice, &created);
+                }
+            }
             let Some(content) = adjust_for_no_license(&language, &path, content, license) else {
                 continue;
             };
@@ -246,7 +259,9 @@ fn cache_dir() -> Result<PathBuf> {
 
 /// Adjust one already-rendered file for the "no license chosen" case. `None`
 /// means the file must be omitted from the init commit; `Some(text)` is the
-/// rewritten content. A chosen license leaves every file untouched.
+/// rewritten content. A chosen license reaches this function already
+/// rewritten by `license_render` (manifest SPDX, README section); it is left
+/// untouched here.
 ///
 /// In addition, no license means no `LICENSE` file — and for rust no
 /// `release.yml` — so the rendered docs stop describing them: every
@@ -1623,12 +1638,179 @@ jobs:
         assert_eq!(license_spdx_id(Some("MIT")), "MIT");
         assert_eq!(license_spdx_id(Some("Apache-2.0")), "Apache-2.0");
         assert_eq!(license_spdx_id(Some("GPL-3.0")), "GPL-3.0-only");
+        assert_eq!(
+            license_spdx_id(Some("MIT OR Apache-2.0")),
+            "MIT OR Apache-2.0"
+        );
+    }
+
+    #[test]
+    fn dual_license_renders_into_cargo_toml() {
+        let (_dir, tmpl) = fixture(
+            "rust",
+            &[(
+                "Cargo.toml",
+                "license = \"{{license}}\"\nlicense-file = \"LICENSE\"\n",
+            )],
+        );
+        let files = tmpl.boilerplate_files("demo", "Demo", "octo", Some("MIT OR Apache-2.0"));
+        let cargo = find(&files, "Cargo.toml");
+        assert!(
+            cargo.contains("license = \"MIT OR Apache-2.0\""),
+            "Cargo.toml renders the dual SPDX expression: {cargo}"
+        );
+        assert!(
+            !cargo.contains("license-file"),
+            "dual license has no single LICENSE file: {cargo}"
+        );
+    }
+
+    /// Each template with each license names only files that exist: the
+    /// manifest carries `license = "<SPDX>"` with no `license-file`, the
+    /// README links exactly the created license files, and `None` keeps
+    /// `publish = false` with no license section.
+    #[test]
+    fn each_template_each_license_names_only_existing_files() {
+        const CHOICES: [Option<&str>; 5] = [
+            Some("MIT"),
+            Some("Apache-2.0"),
+            Some("GPL-3.0"),
+            Some("MIT OR Apache-2.0"),
+            None,
+        ];
+        for language in ["rust", "python-module"] {
+            for license in CHOICES {
+                check_template_license(language, license);
+            }
+        }
+    }
+
+    /// Render one template with one license choice and check the manifest
+    /// and README against the license files the wizard would commit.
+    fn check_template_license(language: &str, license: Option<&str>) {
+        let label = license.unwrap_or("None");
+        let manifest_rel = if language == "rust" {
+            "Cargo.toml"
+        } else {
+            "pyproject.toml"
+        };
+        let manifest_fixture = if language == "rust" {
+            FIXTURE_CARGO_TOML
+        } else {
+            "[project]\nname = \"{{name}}\"\nlicense = \"{{license}}\"\nlicense-files = [\"LICENSE*\"]\n"
+        };
+        let (_dir, tmpl) = fixture(
+            language,
+            &[
+                (manifest_rel, manifest_fixture),
+                ("README.md", FIXTURE_README_LICENSE),
+            ],
+        );
+        let rendered = tmpl.boilerplate_files("demo", "A demo", "octo", license);
+        let created = license_render::created_license_files(license);
+        let manifest = find(&rendered, manifest_rel);
+        let readme = find(&rendered, "README.md");
+        let Some(choice) = license else {
+            check_no_license_manifest(language, label, manifest, readme);
+            return;
+        };
+        let spdx = license_spdx_id(Some(choice));
+        let key = format!("license = \"{spdx}\"");
+        assert!(
+            manifest.contains(key.as_str()),
+            "{language}/{label} manifest lacks {key}: {manifest}"
+        );
+        assert_eq!(
+            manifest.matches(key.as_str()).count(),
+            1,
+            "{language}/{label} manifest repeats {key}: {manifest}"
+        );
+        if language == "rust" {
+            assert!(
+                !manifest.contains("license-file"),
+                "{language}/{label} Cargo.toml names an uncreated file: {manifest}"
+            );
+            assert!(
+                !manifest.contains("publish = false"),
+                "{language}/{label} Cargo.toml is unpublishable"
+            );
+        } else {
+            check_python_license_files(language, label, manifest, &created);
+        }
+        assert!(
+            readme.contains("## License"),
+            "{language}/{label} README lost its license section"
+        );
+        assert!(
+            readme.contains(choice),
+            "{language}/{label} README does not name {choice}: {readme}"
+        );
+        for f in &created {
+            let link = format!("[{f}]({f})");
+            assert!(
+                readme.contains(link.as_str()),
+                "{language}/{label} README does not link {f}"
+            );
+        }
+        for other in ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE"] {
+            if !created.contains(&other) {
+                let stale = format!("[{other}](");
+                assert!(
+                    !readme.contains(stale.as_str()),
+                    "{language}/{label} README names uncreated {other}"
+                );
+            }
+        }
+    }
+
+    /// `None` declares no license: no license key in the manifest, no
+    /// license section in the README, and a rust crate keeps
+    /// `publish = false`.
+    fn check_no_license_manifest(language: &str, label: &str, manifest: &str, readme: &str) {
+        assert!(
+            !readme.contains("## License"),
+            "{language}/{label} README keeps a license section"
+        );
+        if language == "rust" {
+            assert!(
+                manifest.contains("publish = false"),
+                "{language}/{label} Cargo.toml is publishable"
+            );
+            assert!(
+                !manifest.contains("license"),
+                "{language}/{label} Cargo.toml declares a license: {manifest}"
+            );
+        } else {
+            assert!(
+                !manifest.lines().any(is_python_license_line),
+                "{language}/{label} pyproject declares a license: {manifest}"
+            );
+        }
+    }
+
+    /// The `license-files` line lists exactly the created files — the stale
+    /// boilerplate glob is gone.
+    fn check_python_license_files(language: &str, label: &str, manifest: &str, created: &[&str]) {
+        let files_line = manifest
+            .lines()
+            .find(|l| l.starts_with("license-files"))
+            .unwrap_or_else(|| panic!("{language}/{label} pyproject lacks license-files"));
+        let expected = format!(
+            "license-files = [{}]",
+            created
+                .iter()
+                .map(|f| format!("\"{f}\""))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        assert_eq!(files_line, expected, "{language}/{label} pyproject");
     }
 
     #[test]
     fn is_rust_without_license_truth_table() {
         assert!(is_rust_without_license("rust", None));
         assert!(!is_rust_without_license("rust", Some("MIT")));
+        assert!(!is_rust_without_license("rust", Some("MIT OR Apache-2.0")));
         assert!(!is_rust_without_license("python-module", None));
         assert!(!is_rust_without_license("go", Some("MIT")));
     }
@@ -1808,6 +1990,17 @@ jobs:
         assert_eq!(
             adjust_for_no_license(
                 "rust",
+                "Cargo.toml",
+                FIXTURE_CARGO_TOML.into(),
+                Some("MIT OR Apache-2.0")
+            )
+            .as_deref(),
+            Some(FIXTURE_CARGO_TOML),
+            "the dual choice is a chosen license: files are untouched"
+        );
+        assert_eq!(
+            adjust_for_no_license(
+                "rust",
                 ".github/workflows/release.yml",
                 "jobs:\n".into(),
                 Some("MIT")
@@ -1838,7 +2031,8 @@ jobs:
         assert!(paths.contains(&".github/workflows/release.yml"));
 
         let cargo = find(&files, "Cargo.toml");
-        assert!(cargo.contains("license-file = \"LICENSE\""));
+        assert!(cargo.contains("license = \"MIT\""));
+        assert!(!cargo.contains("license-file"));
         assert!(!cargo.contains("publish = false"));
         assert!(cargo.contains("name = \"myrepo\""));
         assert!(cargo.contains("https://github.com/myorg/myrepo"));
@@ -1877,7 +2071,7 @@ jobs:
         let files = tmpl.boilerplate_files("demo", "d", "org", Some("Apache-2.0"));
         assert_eq!(
             find(&files, "pyproject.toml"),
-            "[project]\nname = \"demo\"\nlicense = \"Apache-2.0\"\n"
+            "[project]\nname = \"demo\"\nlicense = \"Apache-2.0\"\nlicense-files = [\"LICENSE\"]\n"
         );
     }
 
@@ -1901,7 +2095,7 @@ jobs:
     }
 
     #[test]
-    fn render_python_current_boilerplate_keeps_hardcoded_mit() {
+    fn render_python_fixture_replaces_hardcoded_license_with_choice() {
         let (_dir, tmpl) = fixture(
             "python-module",
             &[(
@@ -1912,7 +2106,7 @@ jobs:
         let files = tmpl.boilerplate_files("demo", "d", "org", Some("Apache-2.0"));
         assert_eq!(
             find(&files, "pyproject.toml"),
-            "[project]\nname = \"demo\"\nlicense = \"MIT\"\n"
+            "[project]\nname = \"demo\"\nlicense = \"Apache-2.0\"\nlicense-files = [\"LICENSE\"]\n"
         );
     }
 
@@ -2084,7 +2278,8 @@ jobs:
         assert!(mit
             .iter()
             .any(|f| f.path == ".github/workflows/release.yml"));
-        assert!(find(&mit, "Cargo.toml").contains("license-file = \"LICENSE\""));
+        assert!(find(&mit, "Cargo.toml").contains("license = \"MIT\""));
+        assert!(!find(&mit, "Cargo.toml").contains("license-file"));
         assert!(!find(&mit, ".github/workflows/ci.yml").contains("publish-check"));
         assert!(!none
             .iter()
@@ -2230,12 +2425,12 @@ jobs:
     }
 
     #[test]
-    fn render_rust_docs_fixture_with_mit_keeps_both_sections() {
+    fn render_rust_docs_fixture_with_mit_rewrites_license_section() {
         let (_dir, tmpl) = docs_fixture("rust");
         let files = tmpl.boilerplate_files("myrepo", "My description", "myorg", Some("MIT"));
         assert_eq!(
             find(&files, "README.md"),
-            "# myrepo\n\nMy description\n\n## Getting started\n\nRun `cargo run`.\n\n## License\n\nThis project is licensed under the MIT License — see LICENSE for details.\n"
+            "# myrepo\n\nMy description\n\n## Getting started\n\nRun `cargo run`.\n\n## License\n\nThis project is licensed under MIT — see [LICENSE](LICENSE) for details.\n"
         );
         assert_eq!(
             find(&files, "CONTRIBUTING.md"),

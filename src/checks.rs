@@ -101,6 +101,33 @@ fn is_workflow_path(path: &str) -> bool {
     path.starts_with(".github/workflows/") && (path.ends_with(".yml") || path.ends_with(".yaml"))
 }
 
+/// Whether any of the given workflow files deploys from a `production`
+/// environment: a job-level `environment: production` line or the mapping
+/// form `environment: { name: production }`. Only files under
+/// `.github/workflows/` with a `.yml`/`.yaml` extension count; anything
+/// else (including `environment: staging`) reads as not using production.
+pub fn workflows_use_production(files: &[WorkflowSource]) -> bool {
+    files
+        .iter()
+        .filter(|f| is_workflow_path(f.path))
+        .flat_map(|f| f.content.lines())
+        .any(|line| {
+            let (code, _) = line.split_once('#').unwrap_or((line, ""));
+            let trimmed = code.trim();
+            if let Some(rest) = trimmed.strip_prefix("environment:") {
+                let value = rest.trim();
+                if value == "production" {
+                    return true;
+                }
+                let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+                if compact == "{name:production}" {
+                    return true;
+                }
+            }
+            false
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +381,68 @@ jobs:
     fn referenced_local_workflows_empty_when_no_jobs_use_uses() {
         let content = "jobs:\n  a:\n    runs-on: ubuntu-latest\n";
         assert!(referenced_local_workflows(content).is_empty());
+    }
+
+    #[test]
+    fn production_detected_from_plain_environment_line() {
+        let files = vec![WorkflowSource {
+            path: ".github/workflows/deploy.yml",
+            content: "jobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: production\n    steps: []\n",
+        }];
+        assert!(workflows_use_production(&files));
+    }
+
+    #[test]
+    fn production_detected_from_mapping_environment_line() {
+        let files = vec![WorkflowSource {
+            path: ".github/workflows/deploy.yaml",
+            content: "jobs:\n  deploy:\n    environment: { name: production }\n    steps: []\n",
+        }];
+        assert!(workflows_use_production(&files));
+    }
+
+    #[test]
+    fn production_detected_with_indentation_and_comment() {
+        let files = vec![WorkflowSource {
+            path: ".github/workflows/deploy.yml",
+            content: "jobs:\n  deploy:\n      environment: production # deploy env\n",
+        }];
+        assert!(workflows_use_production(&files));
+    }
+
+    #[test]
+    fn staging_environment_does_not_count_as_production() {
+        let files = vec![WorkflowSource {
+            path: ".github/workflows/deploy.yml",
+            content: "jobs:\n  deploy:\n    environment: staging\n    steps: []\n",
+        }];
+        assert!(!workflows_use_production(&files));
+    }
+
+    #[test]
+    fn production_outside_workflows_dir_does_not_count() {
+        let files = vec![WorkflowSource {
+            path: "README.md",
+            content: "environment: production\n",
+        }];
+        assert!(!workflows_use_production(&files));
+    }
+
+    #[test]
+    fn production_requires_full_value_match() {
+        let files = vec![WorkflowSource {
+            path: ".github/workflows/deploy.yml",
+            content: "jobs:\n  deploy:\n    environment: production-eu\n",
+        }];
+        assert!(!workflows_use_production(&files));
+    }
+
+    #[test]
+    fn production_absent_when_no_environment_line() {
+        let files = vec![WorkflowSource {
+            path: ".github/workflows/ci.yml",
+            content: CI_YML,
+        }];
+        assert!(!workflows_use_production(&files));
     }
 }

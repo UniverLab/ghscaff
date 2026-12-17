@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use ghScaff, please cite it as below."
+title: ghScaff
+type: software
+version: 1.0.0
+abstract: >-
+  ghScaff is a command-line tool that creates and configures GitHub
+  repositories: boilerplate, labels, branch protection with signed commits,
+  security features, a protected production environment and the secrets that
+  the workflows need, by a guided wizard or without prompts.
+license:
+  - MIT
+  - Apache-2.0
+repository-code: https://github.com/UniverLab/ghscaff
+url: https://univerlab.org/ghscaff/
+authors:
+  - family-names: Martinez Bolivar
+    given-names: Jheison
+    affiliation: UniverLab
+    orcid: https://orcid.org/0009-0007-3668-102X
+keywords:
+  - github
+  - repository-setup
+  - scaffolding
+  - developer-tools
+  - cli

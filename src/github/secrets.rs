@@ -37,7 +37,7 @@ struct SetSecretBody {
 /// NaCl sealed box encryption — matches libsodium crypto_box_seal.
 /// Format: ephemeral_pk (32 bytes) || box(msg, nonce, DH(eph_sk, recipient_pk))
 /// where nonce = Blake2b-24(eph_pk || recipient_pk).
-fn sealed_box_encrypt(recipient_pk: &PublicKey, plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn sealed_box_encrypt(recipient_pk: &PublicKey, plaintext: &[u8]) -> Vec<u8> {
     let ephemeral_sk = SecretKey::generate(&mut OsRng);
     let ephemeral_pk = ephemeral_sk.public_key();
 

@@ -1,9 +1,9 @@
 [package]
 name = "ghscaff"
-version = "0.7.2"
+version = "1.0.0"
 edition = "2021"
 description = "Interactive CLI wizard for creating and configuring GitHub repositories"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/UniverLab/ghscaff"
 homepage = "https://univerlab.org/ghscaff"
 keywords = ["github", "cli", "scaffold", "wizard"]

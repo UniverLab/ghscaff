@@ -6,6 +6,8 @@ use super::client::GithubClient;
 #[derive(Deserialize)]
 pub struct User {
     pub login: String,
+    #[serde(default)]
+    pub id: u64,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +22,8 @@ pub struct Repo {
     pub html_url: String,
     pub default_branch: String,
     pub topics: Option<Vec<String>>,
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Serialize)]

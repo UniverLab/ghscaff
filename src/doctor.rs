@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::apply::{auto_detect_repo, parse_owner_repo};
 use crate::github::client::GithubClient;
 
+mod hygiene;
+
 /// A required context with nothing on the latest PR to satisfy it.
 pub struct Unsatisfiable {
     pub context: String,
@@ -169,6 +171,39 @@ fn get_latest_pr_checks(
     Ok(latest_pr_checks(resp.data))
 }
 
+/// Render the repository hygiene section as lines. Findings use `✓` for
+/// Ok and `⚠` for Warn. Pure content: the section never changes the exit
+/// code, so tests assert on these lines instead of capturing stdout.
+fn hygiene_section_lines(
+    client: &GithubClient,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Vec<String> {
+    let mut lines = vec!["  Repository hygiene:".to_string()];
+    let findings = hygiene::run_hygiene_checks(client, owner, repo, branch);
+    if findings.is_empty() {
+        lines.push("  ✓ No hygiene issues found.".to_string());
+        return lines;
+    }
+    for f in &findings {
+        match f.level {
+            hygiene::Level::Ok => lines.push(format!("  ✓ {}", f.message)),
+            hygiene::Level::Warn => lines.push(format!("  ⚠ {}", f.message)),
+        }
+    }
+    lines
+}
+
+/// Print the repository hygiene section. Findings use `✓` for Ok and
+/// `⚠` for Warn. This section never changes the exit code.
+fn print_hygiene_section(client: &GithubClient, owner: &str, repo: &str, branch: &str) {
+    println!();
+    for line in hygiene_section_lines(client, owner, repo, branch) {
+        println!("{line}");
+    }
+}
+
 /// Verify that `owner/repo`'s required status checks can actually be
 /// satisfied by what its most recent pull request reports. Read-only: never
 /// modifies branch protection. Exits non-zero (via an `Err`) when at least one
@@ -188,44 +223,62 @@ pub fn run_doctor(repo_arg: Option<&str>) -> Result<()> {
     println!("  Checking {owner}/{repo_name} ({branch})...");
     println!();
 
-    let required = get_required_contexts(&client, &owner, &repo_name, &branch)?;
+    run_doctor_with_client(&client, &owner, &repo_name, &branch)
+}
+
+/// Status-check comparison plus the hygiene section, against an already
+/// built client. Split out so tests can point it at the mock server:
+/// hygiene warnings must leave the `Ok` intact.
+fn run_doctor_with_client(
+    client: &GithubClient,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<()> {
+    let required = get_required_contexts(client, owner, repo, branch)?;
+    let mut status_err: Option<anyhow::Error> = None;
     if required.is_empty() {
         println!("  ✓ No required status checks configured — nothing to verify.");
-        return Ok(());
+    } else {
+        let Some((pr_number, reported)) = get_latest_pr_checks(client, owner, repo)? else {
+            println!("  ℹ No pull requests yet — nothing to compare against.");
+            print_hygiene_section(client, owner, repo, branch);
+            return Ok(());
+        };
+
+        let unsatisfiable = find_unsatisfiable(&required, &reported);
+        if unsatisfiable.is_empty() {
+            println!(
+                "  ✓ All {} required check(s) are satisfiable (checked against PR #{pr_number}).",
+                required.len()
+            );
+        } else {
+            println!(
+                "  ✗ {} of {} required check(s) can never be satisfied:",
+                unsatisfiable.len(),
+                required.len()
+            );
+            println!();
+            for finding in &unsatisfiable {
+                println!("    \"{}\"", finding.context);
+                println!(
+                    "      required by branch protection, but no check on PR #{pr_number} reports it."
+                );
+                println!("      That pull request can never merge without an admin bypass.");
+            }
+            println!();
+            status_err = Some(anyhow::anyhow!(
+                "{} required status check(s) will never be satisfied — see above",
+                unsatisfiable.len()
+            ));
+        }
     }
 
-    let Some((pr_number, reported)) = get_latest_pr_checks(&client, &owner, &repo_name)? else {
-        println!("  ℹ No pull requests yet — nothing to compare against.");
-        return Ok(());
-    };
-
-    let unsatisfiable = find_unsatisfiable(&required, &reported);
-    if unsatisfiable.is_empty() {
-        println!(
-            "  ✓ All {} required check(s) are satisfiable (checked against PR #{pr_number}).",
-            required.len()
-        );
-        return Ok(());
+    print_hygiene_section(client, owner, repo, branch);
+    if let Some(e) = status_err {
+        return Err(e);
     }
-
-    println!(
-        "  ✗ {} of {} required check(s) can never be satisfied:",
-        unsatisfiable.len(),
-        required.len()
-    );
-    println!();
-    for finding in &unsatisfiable {
-        println!("    \"{}\"", finding.context);
-        println!(
-            "      required by branch protection, but no check on PR #{pr_number} reports it."
-        );
-        println!("      That pull request can never merge without an admin bypass.");
-    }
-    println!();
-    anyhow::bail!(
-        "{} required status check(s) will never be satisfied — see above",
-        unsatisfiable.len()
-    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -432,7 +485,9 @@ mod tests {
 
     // ── Mock-based integration tests ──────────────────────────────
 
-    use super::super::github::test_utils::{mock_client, start_mock_server};
+    use super::super::github::test_utils::{
+        mock_client, start_mock_server, start_recording_mock_server,
+    };
 
     #[test]
     fn get_required_contexts_returns_contexts_when_protected() {
@@ -566,5 +621,183 @@ mod tests {
         let client = mock_client(&url);
         let result = get_latest_pr_checks(&client, "owner", "repo").unwrap();
         assert!(result.is_none());
+    }
+
+    fn security_all_off_handler(method: &str, path: &str) -> (u16, String) {
+        if method == "GET" && path.ends_with("/vulnerability-alerts") {
+            return (404, String::new());
+        }
+        if method == "GET" && path.ends_with("/automated-security-fixes") {
+            return (404, r#"{"message":"Not Found"}"#.to_string());
+        }
+        if method == "GET" && path.ends_with("/languages") {
+            return (200, r#"{"Rust":5}"#.to_string());
+        }
+        if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+            return (404, r#"{"message":"Not Found"}"#.to_string());
+        }
+        if method == "GET" && path.contains("/branches/") && path.contains("/protection") {
+            return (404, r#"{"message":"Not Found"}"#.to_string());
+        }
+        if method == "GET" {
+            return (
+                200,
+                r#"{"full_name":"o/r","html_url":"https://example.com/o/r","default_branch":"main","private":false,"security_and_analysis":{"secret_scanning":{"status":"disabled"},"secret_scanning_push_protection":{"status":"disabled"}}}"#
+                    .to_string(),
+            );
+        }
+        (200, r#"{}"#.to_string())
+    }
+
+    #[test]
+    fn hygiene_section_lists_warnings_under_header() {
+        let (url, _) = start_recording_mock_server(security_all_off_handler);
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert_eq!(lines[0], "  Repository hygiene:");
+        assert!(
+            lines.len() > 1,
+            "expected warning lines below the header, got {lines:?}"
+        );
+        assert!(
+            lines[1..]
+                .iter()
+                .any(|l| l.ends_with(" is off (ghscaff apply enables it)")),
+            "expected at least one '<feature> is off' warning, got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn doctor_keeps_exit_code_zero_when_hygiene_warns() {
+        let (url, _) = start_recording_mock_server(security_all_off_handler);
+        let client = mock_client(&url);
+        let findings = super::super::doctor::hygiene::run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            !findings.is_empty(),
+            "needs warnings present to prove they do not fail the run"
+        );
+        run_doctor_with_client(&client, "o", "r", "main").unwrap();
+    }
+
+    #[test]
+    fn hygiene_section_reports_unreadable_code_scanning() {
+        let (url, _) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+                return (
+                    403,
+                    r#"{"message":"Code scanning is not enabled for this repository"}"#.to_string(),
+                );
+            }
+            security_all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("could not check code scanning")),
+            "got {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("No hygiene issues found")),
+            "got {lines:?}"
+        );
+    }
+
+    fn signing_lines_handler(
+        signing_enabled: bool,
+        keys_status: u16,
+        keys_body: &str,
+    ) -> impl Fn(&str, &str) -> (u16, String) {
+        let keys_body = keys_body.to_string();
+        move |method, path| {
+            if method == "GET" && path.ends_with("/vulnerability-alerts") {
+                return (204, String::new());
+            }
+            if method == "GET" && path.ends_with("/automated-security-fixes") {
+                return (200, r#"{"enabled":true}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/languages") {
+                return (200, r#"{"Rust":5}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+                return (200, r#"{"state":"configured"}"#.to_string());
+            }
+            if method == "GET" && path.ends_with("/protection/required_signatures") {
+                let body = if signing_enabled {
+                    r#"{"enabled":true}"#
+                } else {
+                    r#"{"enabled":false}"#
+                };
+                return (200, body.to_string());
+            }
+            if method == "GET" && path.ends_with("/user/ssh_signing_keys") {
+                return (keys_status, keys_body.clone());
+            }
+            if method == "GET" {
+                return (
+                    200,
+                    r#"{"full_name":"o/r","html_url":"https://example.com/o/r","default_branch":"main","private":false,"security_and_analysis":{"secret_scanning":{"status":"enabled"},"secret_scanning_push_protection":{"status":"enabled"}}}"#
+                        .to_string(),
+                );
+            }
+            (200, r#"{}"#.to_string())
+        }
+    }
+
+    #[test]
+    fn hygiene_section_warns_when_signed_commits_not_required() {
+        let (url, _) =
+            start_recording_mock_server(signing_lines_handler(false, 200, r#"[{"id":1}]"#));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(
+                &"  ⚠ signed commits are not required on main (ghscaff apply enables it)"
+                    .to_string()
+            ),
+            "got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_section_warns_when_no_signing_key_registered() {
+        let (url, _) = start_recording_mock_server(signing_lines_handler(true, 200, "[]"));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(
+                &"  ⚠ no SSH signing key is registered on your GitHub account, so signed-commit rules will reject your commits; register one with gitkit sign setup"
+                    .to_string()
+            ),
+            "got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_section_warns_when_signing_keys_unlistable() {
+        let (url, _) =
+            start_recording_mock_server(signing_lines_handler(true, 403, r#"{"message":"x"}"#));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(
+                &"  ⚠ cannot list your signing keys (token lacks the admin:ssh_signing_key scope)"
+                    .to_string()
+            ),
+            "got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_section_confirms_registered_signing_key() {
+        let (url, _) =
+            start_recording_mock_server(signing_lines_handler(true, 200, r#"[{"id":1}]"#));
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines.contains(&"  ✓ SSH signing key registered on your GitHub account".to_string()),
+            "got {lines:?}"
+        );
     }
 }

@@ -1,0 +1,32 @@
+{
+  "upload_type": "software",
+  "title": "ghScaff",
+  "description": "<p><strong>ghScaff</strong> is a command-line tool that creates and configures GitHub repositories: boilerplate, labels, branch protection with signed commits, security features, a protected production environment and the secrets that the workflows need, by a guided wizard or without prompts.</p><p>Dual-licensed MIT OR Apache-2.0.</p>",
+  "creators": [
+    {
+      "name": "Martinez Bolivar, Jheison",
+      "affiliation": "UniverLab",
+      "orcid": "0009-0007-3668-102X"
+    }
+  ],
+  "license": "apache-2.0",
+  "access_right": "open",
+  "keywords": [
+    "git",
+    "GitHub",
+    "repository setup",
+    "scaffolding",
+    "developer tools",
+    "AI agents",
+    "CLI",
+    "Rust"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://univerlab.org/ghscaff/",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
+  ],
+  "language": "eng"
+}

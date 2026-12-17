@@ -6,7 +6,7 @@
   <a href="https://github.com/UniverLab/ghscaff/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/UniverLab/ghscaff/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI"/></a>
   <a href="https://crates.io/crates/ghscaff"><img src="https://img.shields.io/crates/v/ghscaff?style=for-the-badge&logo=rust&logoColor=white" alt="Crates.io"/></a>
   <img src="https://img.shields.io/badge/Status-Active-27AE60?style=for-the-badge" alt="Status"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2E8B57?style=for-the-badge" alt="License"/></a>
+  <a href="#license"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-2E8B57?style=for-the-badge" alt="License"/></a>
 </p>
 
 Interactive CLI wizard for creating and configuring GitHub repositories. One binary, zero runtime dependencies.
@@ -30,7 +30,7 @@ Interactive CLI wizard for creating and configuring GitHub repositories. One bin
 - **🛡️ Branch protection** — Enforce reviews, status checks (auto-derived from CI workflows), and workflow validation
 - **💰 Sponsor button** — Enable GitHub Sponsors on new or existing repositories
 - **🏥 Doctor** — Validate that required status checks can be satisfied
-- **🚀 Language templates** — Rust (v1), Python/Node.js/Java coming soon
+- **🚀 Language templates** — Rust, Python module and Python FastAPI
 - **📝 Boilerplate files** — README, Cargo.toml, CI/CD workflows, LICENSE
 - **🔑 Template secrets** — Automatically configures required GitHub Actions secrets per template
 - **⬆️ Explicit updates** — `ghscaff update` replaces the running binary, but only after asking (default: no). Binaries installed with `cargo install` are never touched — use `cargo install --force ghscaff` instead.
@@ -126,9 +126,15 @@ GHSCAFF_NO_UPDATE_CHECK=1 ghscaff
 ### Uninstall
 
 ```bash
-rm -f ~/.local/bin/ghscaff         # ghscaff binary
-rm -rf ~/.ghscaff/                 # boilerplate cache + encrypted vault
+ghscaff uninstall              # lists ~/.ghscaff + the running binary, asks [y/N] (default NO)
+ghscaff uninstall --yes        # skip the prompt
+ghscaff uninstall --dry-run    # only list the paths, delete nothing
 ```
+
+If the binary was installed with cargo, `ghscaff uninstall` only removes
+`~/.ghscaff` and prints `cargo uninstall ghscaff` instead of deleting the
+binary. Your GitHub token still exists afterwards — revoke it at
+`https://github.com/settings/tokens` if you no longer use it.
 
 ---
 
@@ -213,17 +219,20 @@ The wizard guides you through **7 interactive steps**:
 2. **Visibility & ownership** — Public/Private, personal or org
 3. **Team access** (org only) — Select teams and assign permissions (pull, triage, push, admin)
 4. **Language / template** — Choose boilerplate (Rust, Python, etc.)
-5. **Branches** — Default branch, develop branch
+5. **Branches** — Default branch, then **Branch flow**: `Trunk-based (main only)` (preselected) or `Gitflow (main + develop)`. Pass `--flow trunk|gitflow` to skip the prompt
 6. **Features** — LICENSE, standard labels
 7. **Review & confirm** — Verify all settings before creation
 
 Then **automatically**:
 - Creates the repository
+- Subscribes you to the repository (`--no-watch` skips this)
 - Commits all boilerplate files in a single atomic commit (`chore: init repository`)
-- Applies branch protection to main (and develop if created), with required status checks automatically derived from the CI workflow
+- Applies branch protection to main (and develop under gitflow only), with required status checks automatically derived from the CI workflow. Under trunk-based flow no `develop` branch is created or protected
+- Requires verified signed commits on main (and develop under gitflow only) — never on feature branches, since headless loop committers may have no usable signing key while GitHub already signs squash merges. `doctor` warns when the branch or your account (no SSH signing key registered) is not ready for this
+- Creates the `production` environment when a workflow deploys from it (`environment: production`), with you as required reviewer and a `main`-only policy
 - Adds selected teams with their assigned permissions
 - Enforces standard labels (creates missing, updates changed, removes non-standard)
-- Configures required GitHub Actions secrets (from vault, env, or interactive prompt)
+- Configures required GitHub Actions secrets (from vault, env, or interactive prompt — stored in `production` when a workflow uses `environment: production`)
 - Offers to enable the GitHub Sponsor button
 
 ---
@@ -243,11 +252,14 @@ ghscaff apply
 Applies:
 - ✅ Atomic single commit with all boilerplate files (no individual file commits)
 - ✅ Labels enforced (creates missing, updates changed, **removes non-standard**)
-- ✅ Branch protection on `main` and `develop` (if created)
+- ✅ Branch protection on `main` (and `develop` under gitflow only)
+- ✅ Signed commits required on `main` (and `develop` under gitflow only; `--no-signed-commits` skips this)
 - ✅ Topics (merges with existing)
-- ✅ GitHub Actions secrets (from vault, env, or interactive prompt)
-- ✅ CI/CD workflows (included in boilerplate)
-- ✅ `develop` branch (creates if absent)
+- ✅ GitHub Actions secrets (from vault, env, or interactive prompt — stored in `production` when a workflow uses `environment: production`)
+- ✅ Production environment (created with you as required reviewer and a `main`-only policy, only when a workflow uses `environment: production`)
+- ✅ CI/CD workflows (included in the boilerplate)
+- ✅ `develop` branch (created if absent, gitflow only — trunk-based flow never creates it and leaves an existing one untouched; pass `--flow gitflow` to opt in)
+- ✅ Watch — subscribes you to the repository (`--no-watch` skips this)
 
 Safe to run multiple times — idempotent operations only.
 
@@ -275,9 +287,14 @@ Each language template includes:
 - **.gitignore** — Language-specific (fetched from GitHub API)
 - **.github/workflows/ci.yml** — CI/CD workflow with basic checks
 - **.github/workflows/release.yml** — Release workflow (published on Git tags; omitted when no license is chosen)
-- **LICENSE** — Placeholder (user selects license type during wizard)
+- **LICENSE** — Placeholder (user selects license type during wizard; the `MIT OR Apache-2.0` choice writes `LICENSE-MIT` + `LICENSE-APACHE` instead)
 
 All files are merged into a single atomic `chore: init repository` commit.
+
+The **License:** prompt offers `MIT OR Apache-2.0`, `MIT`, `Apache-2.0`,
+`GPL-3.0`, and `None`. With the `rust` template the dual license is
+preselected (and is the `--yes` default); every other template
+preselects `Apache-2.0`.
 
 Choosing **None** for the license scaffolds an unpublishable project: a Rust
 crate gets `publish = false` instead of `license-file` in `Cargo.toml`, the CI
@@ -309,6 +326,11 @@ When enabled, applies to the default branch:
 - ✅ Require status checks to pass — **automatically derived from the CI workflow** ghscaff commits
 - ✅ Dismiss stale reviews
 - ✅ Disallow force-push
+- ✅ Require verified signed commits — on `main` (and `develop` under
+  gitflow only); never on feature branches, since headless loop
+  committers may have no usable signing key while GitHub already signs
+  squash merges. `ghscaff doctor` warns when the branch has no signature
+  requirement or your account has no SSH signing key registered.
 
 ### Status Check Derivation
 
@@ -338,7 +360,7 @@ For the Rust template:
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Releases up to 0.7.2 were published under MIT only.
 
 ---
 

@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use std::process::Command;
 
-use crate::github::{client::GithubClient, labels, repo, secrets, teams};
+use crate::flow::{self, Flow};
+use crate::github::{client::GithubClient, labels, repo, secrets, teams, watch};
+use secrets_detect::detect_template_secrets;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -136,32 +138,6 @@ fn check_file_exists(client: &GithubClient, owner: &str, repo: &str, path: &str)
     }
 }
 
-/// Detect which template a repo was scaffolded from by its marker files and
-/// return the secrets those templates declare. Unlike the wizard (which knows the
-/// chosen template), `apply` runs against an existing repo, so we infer it from
-/// language marker files. Secrets are de-duplicated by name across matches.
-fn detect_template_secrets(
-    client: &GithubClient,
-    owner: &str,
-    repo: &str,
-) -> Vec<crate::templates::SecretSpec> {
-    const MARKERS: &[(&str, &[&str])] = &[
-        ("Cargo.toml", &["rust"]),
-        ("pyproject.toml", &["python-fastapi", "python-module"]),
-    ];
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    MARKERS
-        .iter()
-        .filter(|(marker, _)| check_file_exists(client, owner, repo, marker).unwrap_or(false))
-        .flat_map(|(_, langs)| {
-            langs
-                .iter()
-                .flat_map(|lang| crate::templates::load_secrets(lang))
-        })
-        .filter(|spec| seen.insert(spec.name.clone()))
-        .collect()
-}
-
 /// Sync labels idempotently - create missing, update existing
 pub fn sync_labels(
     client: &GithubClient,
@@ -253,6 +229,7 @@ struct ApplyTarget {
     owner: String,
     repo_name: String,
     passphrase: String,
+    no_watch: bool,
 }
 
 impl ApplyTarget {
@@ -272,17 +249,36 @@ impl ApplyTarget {
             owner,
             repo_name,
             passphrase,
+            no_watch: false,
         })
     }
 }
 
+/// Resolve the branch flow: `--flow` wins, otherwise `--yes` defaults to
+/// trunk-based and an interactive run asks with trunk-based preselected.
+fn resolve_apply_flow(flow_override: Option<Flow>, yes: bool) -> Result<Flow> {
+    match flow_override {
+        Some(flow) => Ok(flow),
+        None if yes => Ok(Flow::Trunk),
+        None => flow::resolve(None),
+    }
+}
+
 /// Print the "checking" line, fetch the repo state and show the summary.
-fn print_apply_preview(target: &ApplyTarget) -> Result<ApplyContext> {
+/// `--flow` skips the branch-flow prompt; otherwise the preview asks with
+/// trunk-based preselected (or defaults to trunk under `--yes`),
+/// before the confirmation.
+fn print_apply_preview(
+    target: &ApplyTarget,
+    flow_override: Option<Flow>,
+    yes: bool,
+) -> Result<(ApplyContext, Flow)> {
     println!(
         "  Checking existing repo... {}/{}",
         target.owner, target.repo_name
     );
     let ctx = get_repo_state(&target.client, &target.owner, &target.repo_name)?;
+    let flow = resolve_apply_flow(flow_override, yes)?;
 
     // Display summary
     println!();
@@ -310,7 +306,9 @@ fn print_apply_preview(target: &ApplyTarget) -> Result<ApplyContext> {
     });
 
     println!("  ◆ develop branch: {}", {
-        if ctx.has_develop {
+        if flow == Flow::Trunk {
+            "not used (trunk-based)"
+        } else if ctx.has_develop {
             "exists"
         } else {
             "would create"
@@ -325,7 +323,16 @@ fn print_apply_preview(target: &ApplyTarget) -> Result<ApplyContext> {
         }
     });
 
-    Ok(ctx)
+    crate::github::security::preview_line(&target.client, &target.owner, &target.repo_name);
+
+    if !target.no_watch {
+        println!(
+            "  ◆ Watch: would subscribe you to {}/{} (use --no-watch to skip)",
+            target.owner, target.repo_name
+        );
+    }
+
+    Ok((ctx, flow))
 }
 
 /// Ask whether to grant org teams access and, if so, collect the selected
@@ -408,11 +415,11 @@ fn apply_labels_step(target: &ApplyTarget) -> Result<()> {
     Ok(())
 }
 
-/// Step 2 — branch protection (always applied to ensure the correct config).
-/// Required contexts are derived from the repo's live workflow files, never
-/// hardcoded, so a renamed job can't leave a required check pointing at a
-/// name nothing will ever report.
-fn apply_branch_protection_step(target: &ApplyTarget) -> Result<()> {
+/// Required status-check contexts, derived from the repo's live workflow
+/// files, never hardcoded, so a renamed job can't leave a required check
+/// pointing at a name nothing will ever report. Derived once per run so
+/// every protected branch carries the same checks.
+fn required_contexts_for(target: &ApplyTarget) -> Vec<String> {
     let workflow_files = crate::github::contents::fetch_workflow_sources(
         &target.client,
         &target.owner,
@@ -423,33 +430,14 @@ fn apply_branch_protection_step(target: &ApplyTarget) -> Result<()> {
         .iter()
         .map(|(path, content)| crate::checks::WorkflowSource { path, content })
         .collect();
-    let required_contexts = crate::checks::derive_required_contexts(&workflow_sources);
-    match crate::github::branches::apply_branch_protection(
-        &target.client,
-        &target.owner,
-        &target.repo_name,
-        "main",
-        &required_contexts,
-    ) {
-        Ok(()) => println!("  ✓ Branch protection applied"),
-        Err(e) => {
-            let msg = format!("{e:#}");
-            if msg.contains("403") {
-                println!("  ⚠ Branch protection skipped (403 Forbidden)");
-                println!("    Possible causes:");
-                println!("    • Private repo on a free org plan (requires GitHub Team)");
-                println!("    • Token not authorized for this organization");
-            } else {
-                println!("  ⚠ Branch protection failed: {msg}");
-            }
-        }
-    }
-    Ok(())
+    crate::checks::derive_required_contexts(&workflow_sources)
 }
 
-/// Step 3 — develop branch, when it doesn't exist yet.
-fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext) -> Result<()> {
-    if ctx.has_develop {
+/// Step 2 — develop branch, only under gitflow and when it doesn't exist
+/// yet. Under trunk-based flow an existing `develop` is left untouched:
+/// never created, never deleted, never protected.
+fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext, flow: Flow) -> Result<()> {
+    if flow != Flow::Gitflow || ctx.has_develop {
         return Ok(());
     }
     create_develop_branch(&target.client, &target.owner, &target.repo_name)?;
@@ -457,7 +445,7 @@ fn apply_develop_branch_step(target: &ApplyTarget, ctx: &ApplyContext) -> Result
     Ok(())
 }
 
-/// Step 4 — merge the scaffold topics into the repo's topic list.
+/// Step 3 — merge the scaffold topics into the repo's topic list.
 fn apply_topics_step(target: &ApplyTarget) -> Result<()> {
     match merge_topics(
         &target.client,
@@ -480,7 +468,7 @@ fn apply_topics_step(target: &ApplyTarget) -> Result<()> {
     Ok(())
 }
 
-/// Step 5 — grant the teams selected earlier access to the repo.
+/// Step 4 — grant the teams selected earlier access to the repo.
 fn apply_team_access_step(
     target: &ApplyTarget,
     selected_teams: &[teams::TeamAccess],
@@ -514,17 +502,35 @@ fn apply_team_access_step(
     Ok(())
 }
 
-/// Step 6 — secrets from the template (detected from the repo's marker
+/// Step 5 — secrets from the template (detected from the repo's marker
 /// files), skipping the ones the repo already has or its organization
-/// provides.
-fn apply_missing_secrets_step(target: &ApplyTarget) -> Result<()> {
+/// provides. Under `--yes` a missing vault value is skipped with a
+/// warning, never prompted. When the repo uses the `production`
+/// environment, secrets live there instead of on the repo: presence is
+/// read from the environment's list and values are written with
+/// [`crate::github::environment::set_environment_secret`].
+fn apply_missing_secrets_step(target: &ApplyTarget, yes: bool) -> Result<()> {
     let secret_specs = detect_template_secrets(&target.client, &target.owner, &target.repo_name);
     if secret_specs.is_empty() {
         return Ok(());
     }
 
-    let mut present = secrets::list_secret_names(&target.client, &target.owner, &target.repo_name)
-        .unwrap_or_default();
+    let uses_production = crate::github::environment::repo_uses_production(
+        &target.client,
+        &target.owner,
+        &target.repo_name,
+    );
+    let mut present = if uses_production {
+        crate::github::environment::list_environment_secret_names(
+            &target.client,
+            &target.owner,
+            &target.repo_name,
+            "production",
+        )
+    } else {
+        secrets::list_secret_names(&target.client, &target.owner, &target.repo_name)
+            .unwrap_or_default()
+    };
     present.extend(secrets::list_org_secret_names(
         &target.client,
         &target.owner,
@@ -545,50 +551,130 @@ fn apply_missing_secrets_step(target: &ApplyTarget) -> Result<()> {
         let value = if let Some(val) = crate::vault::resolve_secret(&spec.name, &target.passphrase)?
         {
             Some(val)
+        } else if yes {
+            println!(
+                "  ⚠ {} not set (no vault value; --yes does not prompt)",
+                spec.name
+            );
+            None
         } else {
             crate::wizard::prompt_secret_value(spec, &target.passphrase)?
         };
         if let Some(val) = value {
-            match secrets::set_secret(
-                &target.client,
-                &target.owner,
-                &target.repo_name,
-                &spec.name,
-                &val,
-            ) {
-                Ok(()) => println!("  ✓ Secret {} configured", spec.name),
-                Err(e) => println!("  ⚠ Failed to set {}: {e:#}", spec.name),
+            if uses_production {
+                match crate::github::environment::set_environment_secret(
+                    &target.client,
+                    &target.owner,
+                    &target.repo_name,
+                    "production",
+                    &spec.name,
+                    &val,
+                ) {
+                    Ok(()) => println!("  ✓ Secret {} configured in production", spec.name),
+                    Err(e) => println!("  ⚠ Failed to set {}: {e:#}", spec.name),
+                }
+            } else {
+                match secrets::set_secret(
+                    &target.client,
+                    &target.owner,
+                    &target.repo_name,
+                    &spec.name,
+                    &val,
+                ) {
+                    Ok(()) => println!("  ✓ Secret {} configured", spec.name),
+                    Err(e) => println!("  ⚠ Failed to set {}: {e:#}", spec.name),
+                }
             }
         }
     }
     Ok(())
 }
 
-/// Main apply mode orchestrator
-pub fn run_apply(repo_arg: Option<&str>, dry_run: bool) -> Result<()> {
-    let target = ApplyTarget::resolve(repo_arg)?;
-    let ctx = print_apply_preview(&target)?;
-    apply_changes(&target, &ctx, dry_run)
+/// Main apply mode orchestrator. Under `--yes` the flags are the answers:
+/// teams come from `--team` only and the final confirmation is skipped.
+pub fn run_apply(
+    repo_arg: Option<&str>,
+    dry_run: bool,
+    flow_override: Option<Flow>,
+    team_flags: Vec<String>,
+    yes: bool,
+    no_signed_commits: bool,
+    no_watch: bool,
+) -> Result<()> {
+    // Fail fast — a bad --team never reaches the token or any API call.
+    let flag_teams = crate::wizard::flags::parse_teams(&team_flags)?;
+    let mut target = ApplyTarget::resolve(repo_arg)?;
+    target.no_watch = no_watch;
+    let (ctx, flow) = print_apply_preview(&target, flow_override, yes)?;
+    apply_changes(
+        &target,
+        &ctx,
+        dry_run,
+        flow,
+        &flag_teams,
+        yes,
+        no_signed_commits,
+    )
+}
+
+/// Team source for apply: `--team` flags replace the team-selection
+/// prompts on every run (interactive or not); without flags `--yes`
+/// adds no team and an interactive run still asks.
+fn resolve_apply_teams(
+    flag_teams: &[teams::TeamAccess],
+    client: &GithubClient,
+    owner: &str,
+    yes: bool,
+) -> Result<Vec<teams::TeamAccess>> {
+    if !flag_teams.is_empty() {
+        return Ok(flag_teams.to_vec());
+    }
+    if yes {
+        return Ok(vec![]);
+    }
+    collect_apply_team_access(client, owner)
 }
 
 /// The prompt-free remainder of [`run_apply`] after the preview: honour
-/// `dry_run`, then collect the team selection and the final confirmation.
-fn apply_changes(target: &ApplyTarget, ctx: &ApplyContext, dry_run: bool) -> Result<()> {
+/// `dry_run`, then resolve the team selection and ask the final
+/// confirmation (both skipped under `--yes`, where the flags already
+/// answered).
+fn apply_changes(
+    target: &ApplyTarget,
+    ctx: &ApplyContext,
+    dry_run: bool,
+    flow: Flow,
+    flag_teams: &[teams::TeamAccess],
+    yes: bool,
+    no_signed_commits: bool,
+) -> Result<()> {
     if dry_run {
         println!();
         println!("  [dry-run] No changes applied.");
         return Ok(());
     }
 
+    if yes {
+        return apply_confirmed(target, ctx, flag_teams, true, flow, yes, no_signed_commits);
+    }
+
     println!();
-    let selected_teams = collect_apply_team_access(&target.client, &target.owner)?;
+    let selected_teams = resolve_apply_teams(flag_teams, &target.client, &target.owner, yes)?;
 
     println!();
     let confirmed = inquire::Confirm::new("Apply these changes?")
         .with_default(true)
         .prompt()?;
 
-    apply_confirmed(target, ctx, &selected_teams, confirmed)
+    apply_confirmed(
+        target,
+        ctx,
+        &selected_teams,
+        confirmed,
+        flow,
+        yes,
+        no_signed_commits,
+    )
 }
 
 /// Run every apply step once the user confirmed; a declined confirmation
@@ -598,6 +684,9 @@ fn apply_confirmed(
     ctx: &ApplyContext,
     selected_teams: &[teams::TeamAccess],
     confirmed: bool,
+    flow: Flow,
+    yes: bool,
+    no_signed_commits: bool,
 ) -> Result<()> {
     if !confirmed {
         println!("  Aborted.");
@@ -608,11 +697,28 @@ fn apply_confirmed(
     println!();
     println!("  Applying changes...");
     apply_labels_step(target)?;
-    apply_branch_protection_step(target)?;
-    apply_develop_branch_step(target, ctx)?;
+    // `develop` is created before any protection so the branch exists when
+    // it is protected — whether it was just created or already existed.
+    apply_develop_branch_step(target, ctx, flow)?;
+    // Branch protection (always applied to ensure the correct config), with
+    // the contexts derived once so `main` and `develop` carry the same
+    // required checks. Under trunk-based flow only `main` is protected.
+    let required_contexts = required_contexts_for(target);
+    protection::protect_one_branch(target, "main", &required_contexts, no_signed_commits)?;
+    if flow == Flow::Gitflow {
+        protection::protect_one_branch(target, "develop", &required_contexts, no_signed_commits)?;
+    }
+    crate::github::security::ensure_all(&target.client, &target.owner, &target.repo_name, false)?;
     apply_topics_step(target)?;
     apply_team_access_step(target, selected_teams)?;
-    apply_missing_secrets_step(target)?;
+    production::apply_production_environment_step(target)?;
+    apply_missing_secrets_step(target, yes)?;
+    watch::ensure_watched(
+        &target.client,
+        &target.owner,
+        &target.repo_name,
+        target.no_watch,
+    );
 
     println!();
     println!("  Done!");
@@ -653,6 +759,10 @@ fn create_develop_branch(client: &GithubClient, owner: &str, repo_name: &str) ->
     branches::create_branch(client, owner, repo_name, "develop", &main_sha)?;
     Ok(())
 }
+
+mod production;
+mod protection;
+mod secrets_detect;
 
 #[cfg(test)]
 mod step_tests;
@@ -1633,12 +1743,27 @@ mod tests {
         let _guard = env_lock();
 
         let cargo_encoded = STANDARD.encode(b"[package]\nname = \"test\"");
+        let workflow_encoded = STANDARD.encode(b"run: echo ${{ secrets.CARGO_REGISTRY_TOKEN }}");
 
         let url = start_mock_server(move |path| {
             if path.contains("/contents/Cargo.toml") {
                 (
                     200,
                     format!(r#"{{"content":"{}","encoding":"base64"}}"#, cargo_encoded),
+                )
+            } else if path.ends_with("/contents/.github/workflows") {
+                (
+                    200,
+                    r#"[{"name":"ci.yml","path":".github/workflows/ci.yml","type":"file"}]"#
+                        .to_string(),
+                )
+            } else if path.contains("/contents/") && path.contains("workflows") {
+                (
+                    200,
+                    format!(
+                        r#"{{"content":"{}","encoding":"base64"}}"#,
+                        workflow_encoded
+                    ),
                 )
             } else {
                 (404, r#"{"message":"Not Found"}"#.to_string())

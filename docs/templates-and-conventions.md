@@ -17,14 +17,28 @@ Each language template includes:
   agentic block (see below).
 - **.github/workflows/ci.yml** — CI workflow with basic checks.
 - **.github/workflows/release.yml** — release workflow (runs on git tags; skipped when no license is chosen).
-- **LICENSE** — fetched from the API based on the license selected during the wizard.
+- **LICENSE** — fetched from the API based on the license selected during the wizard (`MIT OR Apache-2.0` writes `LICENSE-MIT` + `LICENSE-APACHE` instead of `LICENSE`).
 
 All files land in a single atomic `chore: init repository` commit.
+
+The **License:** prompt offers `MIT OR Apache-2.0`, `MIT`, `Apache-2.0`,
+`GPL-3.0`, and `None`. The `rust` template preselects `MIT OR
+Apache-2.0` (also the `--yes` default with `--template rust`); every
+other template, and `none`, preselects `Apache-2.0`.
 
 When the wizard's license choice is **None**, the scaffold is marked
 unpublishable: `Cargo.toml` gets `publish = false` instead of `license-file`,
 the `rust-ci` job runs with `publish-check: false`, no `release.yml` is
 committed, and `pyproject.toml` keeps no `license = …` line.
+
+With a chosen license the manifest names that license and only the files
+actually committed: `Cargo.toml` carries `license = "<SPDX>"` (never
+`license-file`, which `cargo package` would reject when the file does not
+exist), `pyproject.toml` carries `license = "<SPDX>"` with `license-files`
+listing exactly the committed files, and the README's **License** section
+names the chosen license with links to those files
+(`[LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)` for the
+dual choice).
 
 ### The agentic .gitignore block
 
@@ -89,8 +103,8 @@ Available today: **Rust**. Python, Node.js and Java are planned.
 
 ## Branch protection
 
-When enabled, ghscaff applies to the default branch (and `develop` when
-present):
+When enabled, ghscaff applies to the default branch (and `develop`
+under gitflow only):
 
 - ✅ Require 1 approval before merging.
 - ✅ Require status checks to pass (automatically derived from the CI workflow).

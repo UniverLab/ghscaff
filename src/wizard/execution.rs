@@ -1,12 +1,16 @@
 use anyhow::Result;
 
-use crate::github::{branches, client::GithubClient, contents, labels, repo, secrets, teams};
+use crate::github::{
+    branches, client::GithubClient, contents, environment, labels, repo, secrets, security,
+    signing, teams, watch,
+};
 use crate::templates;
 
 use super::{
-    count_steps, current_year, offer_gitkit_clone, offer_sponsor_button, prompt_secret_value,
-    WizardConfig,
+    count_steps, current_year, license_choice, offer_gitkit_clone, offer_sponsor_button,
+    prompt_secret_value, WizardConfig,
 };
+use crate::flow::Flow;
 
 #[cfg(test)]
 mod tests;
@@ -112,18 +116,25 @@ fn build_wizard_init_files(
 
     // LICENSE — full text from GitHub's license API, with copyright placeholders
     // filled in (owner + current year). MIT uses [year]/[fullname]; the Apache
-    // and GPL appendices use [yyyy]/[name of copyright owner].
+    // and GPL appendices use [yyyy]/[name of copyright owner]. The dual choice
+    // writes LICENSE-MIT + LICENSE-APACHE and no LICENSE.
     if let Some(lic) = &c.license {
         let year = current_year();
-        let license_text = repo::get_license_template(client, &lic.to_lowercase())?
-            .replace("[year]", &year)
-            .replace("[yyyy]", &year)
-            .replace("[fullname]", &c.owner)
-            .replace("[name of copyright owner]", &c.owner);
-        init_files.push(contents::TreeFile {
-            path: "LICENSE".into(),
-            content: license_text,
-        });
+        if lic == license_choice::DUAL_LICENSE {
+            init_files.extend(license_choice::dual_license_files(client, &c.owner, &year)?);
+        } else {
+            let license_text = license_choice::fill_placeholders(
+                &repo::get_license_template(client, &lic.to_lowercase())?,
+                &year,
+                &c.owner,
+            );
+            for name in license_choice::license_file_names(lic) {
+                init_files.push(contents::TreeFile {
+                    path: (*name).to_string(),
+                    content: license_text.clone(),
+                });
+            }
+        }
     }
 
     Ok(init_files)
@@ -170,6 +181,28 @@ fn create_wizard_repo_step(
     Ok(Some(r))
 }
 
+/// Step 1b — subscribe the authenticated user to the repository now that
+/// it exists, so issues and pull requests opened there go seen. Skipped
+/// with `--no-watch`. Never fails: a failed check or subscription only
+/// warns and the wizard continues.
+fn ensure_watch_step(
+    progress: &mut StepCounter,
+    client: &GithubClient,
+    c: &WizardConfig,
+) -> Result<()> {
+    if c.no_watch {
+        return Ok(());
+    }
+    let (n, total) = progress.advance();
+    if progress.dry_run {
+        println!("  [{n}/{total}] [dry-run] watch");
+        return Ok(());
+    }
+    println!("  [{n}/{total}] watch...");
+    watch::ensure_watched(client, &c.owner, &c.name, false);
+    Ok(())
+}
+
 /// Step 3 — one init commit with all the files (skipped for an empty repo
 /// with no LICENSE); records the commit SHA the develop branch step needs.
 fn commit_init_files_step(
@@ -204,7 +237,7 @@ fn create_develop_step(
     c: &WizardConfig,
     init_sha: &mut String,
 ) -> Result<()> {
-    if !c.create_develop {
+    if c.flow != Flow::Gitflow {
         return Ok(());
     }
     if init_sha.is_empty() && !progress.dry_run {
@@ -235,24 +268,99 @@ fn apply_wizard_protections_step(
         .collect();
     let required_contexts = crate::checks::derive_required_contexts(&workflow_sources);
 
-    protect_branch(progress, client, c, &c.default_branch, &required_contexts)?;
-    if c.create_develop {
-        protect_branch(progress, client, c, "develop", &required_contexts)?;
+    // Signed commits stay on the long-lived branches only (`main`, plus
+    // `develop` under gitflow): feature branches are excluded because
+    // headless loop committers may have no usable signing key. A branch
+    // whose protection was skipped or failed gets no signing requirement.
+    if protect_branch(progress, client, c, &c.default_branch, &required_contexts)?
+        && c.default_branch == "main"
+    {
+        signing::ensure_signed_commits(
+            client,
+            &c.owner,
+            &c.name,
+            &c.default_branch,
+            c.no_signed_commits,
+        );
+    }
+    if c.flow == Flow::Gitflow
+        && protect_branch(progress, client, c, "develop", &required_contexts)?
+    {
+        signing::ensure_signed_commits(client, &c.owner, &c.name, "develop", c.no_signed_commits);
     }
     Ok(())
+}
+
+/// Whether the boilerplate about to be committed deploys from
+/// `production`: at least one workflow file carries that environment.
+fn wizard_uses_production(init_files: &[contents::TreeFile]) -> bool {
+    let sources: Vec<crate::checks::WorkflowSource> = init_files
+        .iter()
+        .map(|f| crate::checks::WorkflowSource {
+            path: &f.path,
+            content: &f.content,
+        })
+        .collect();
+    crate::checks::workflows_use_production(&sources)
+}
+
+/// Environment step — ensure the `production` environment when the new
+/// repo's workflows deploy from it. A 403 or 422 (a plan or scope the
+/// token cannot satisfy) prints a skip warning and setup continues; any
+/// other error still stops the wizard. Under `--dry-run` nothing is
+/// called. This step prints its own lines, outside the numbered counter,
+/// so step totals never depend on the template's workflows.
+fn apply_wizard_environment_step(
+    progress: &StepCounter,
+    client: &GithubClient,
+    c: &WizardConfig,
+    uses_production: bool,
+) -> Result<()> {
+    if !uses_production {
+        return Ok(());
+    }
+    if progress.dry_run {
+        println!("  [dry-run] production environment");
+        return Ok(());
+    }
+    let user = repo::get_user(client)?;
+    match environment::ensure_production(client, &c.owner, &c.name, user.id) {
+        Ok(()) => {
+            println!(
+                "  ✓ production environment protected (reviewer {}, main only)",
+                user.login
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if msg.contains("403") || msg.contains("422") {
+                println!(
+                    "  ⚠ production environment skipped ({})",
+                    watch::status_text(&e)
+                );
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Protect one branch. A 403 means the account's plan has no branch protection
 /// for this repo (a private repo on a free plan): the wizard says so and goes on
 /// to labels, topics, teams and secrets instead of leaving the repo half set up.
-/// Any other error still stops the wizard.
+/// Any other error still stops the wizard. Returns whether the protection was
+/// actually applied (a dry run or a skipped branch reports `false` so the
+/// caller adds no signing requirement on top of nothing).
 fn protect_branch(
     progress: &mut StepCounter,
     client: &GithubClient,
     c: &WizardConfig,
     branch: &str,
     required_contexts: &[String],
-) -> Result<()> {
+) -> Result<bool> {
+    let dry_run = progress.dry_run;
     let result = progress.run(&format!("apply branch protection ({branch})"), || {
         branches::apply_branch_protection(client, &c.owner, &c.name, branch, required_contexts)
     });
@@ -263,10 +371,29 @@ fn protect_branch(
             println!(
                 "      Protect {branch} by hand if the plan changes, or make the repo public."
             );
-            Ok(())
+            Ok(false)
         }
-        other => other,
+        Err(e) => Err(e),
+        Ok(()) => Ok(!dry_run),
     }
+}
+
+/// Step 5b — security features (vulnerability alerts, security fixes,
+/// secret scanning + push protection, code scanning).
+fn apply_wizard_security_step(
+    progress: &mut StepCounter,
+    client: &GithubClient,
+    c: &WizardConfig,
+    dry_run: bool,
+) -> Result<()> {
+    let (n, total) = progress.advance();
+    if dry_run {
+        println!("  [{n}/{total}] [dry-run] security");
+        return Ok(());
+    }
+    println!("  [{n}/{total}] security...");
+    security::ensure_all(client, &c.owner, &c.name, false)?;
+    Ok(())
 }
 
 /// Step 6 — labels.
@@ -340,16 +467,34 @@ fn grant_wizard_team_access_step(
 }
 
 /// Step 9 — template secrets: organization → vault → prompt. A secret the
-/// organization already provides is never copied onto the repo.
+/// organization already provides is never copied onto the repo. Under
+/// `--yes` the vault is the last resort: a missing value is skipped with
+/// a warning, never prompted. When the new repo uses the `production`
+/// environment, secrets live there instead of on the repo: presence is
+/// read from the environment's list and values are written with
+/// [`environment::set_environment_secret`].
 fn configure_wizard_secrets_step(
     progress: &mut StepCounter,
     client: &GithubClient,
     c: &WizardConfig,
     passphrase: &str,
     secret_specs: &[templates::SecretSpec],
+    yes: bool,
+    uses_production: bool,
 ) -> Result<()> {
-    let org_secrets = secrets::list_org_secret_names(client, &c.owner, &c.name);
-    let to_configure = templates::secrets_to_configure(secret_specs, &org_secrets);
+    if secret_specs.is_empty() {
+        return Ok(());
+    }
+    let mut present = secrets::list_org_secret_names(client, &c.owner, &c.name);
+    if uses_production {
+        present.extend(environment::list_environment_secret_names(
+            client,
+            &c.owner,
+            &c.name,
+            "production",
+        ));
+    }
+    let to_configure = templates::secrets_to_configure(secret_specs, &present);
     for spec in secret_specs {
         if !to_configure.iter().any(|s| s.name == spec.name) {
             println!("  ◆ Secret {}: provided by the organization", spec.name);
@@ -359,14 +504,40 @@ fn configure_wizard_secrets_step(
         let value = if let Some(val) = crate::vault::resolve_secret(&spec.name, passphrase)? {
             println!("  ◆ Secret {}: found", spec.name);
             Some(val)
+        } else if yes {
+            println!(
+                "  ⚠ {} not set (no vault value; --yes does not prompt)",
+                spec.name
+            );
+            None
         } else {
             prompt_secret_value(spec, passphrase)?
         };
         if let Some(val) = value {
-            progress.run(&format!("configure secret {}", spec.name), || {
-                secrets::set_secret(client, &c.owner, &c.name, &spec.name, &val)?;
-                Ok(())
-            })?;
+            if uses_production {
+                progress.run(
+                    &format!("configure secret {} in production", spec.name),
+                    || {
+                        environment::set_environment_secret(
+                            client,
+                            &c.owner,
+                            &c.name,
+                            "production",
+                            &spec.name,
+                            &val,
+                        )?;
+                        Ok(())
+                    },
+                )?;
+                if !progress.dry_run {
+                    println!("  ✓ Secret {} configured in production", spec.name);
+                }
+            } else {
+                progress.run(&format!("configure secret {}", spec.name), || {
+                    secrets::set_secret(client, &c.owner, &c.name, &spec.name, &val)?;
+                    Ok(())
+                })?;
+            }
         } else {
             progress.skip(); // keep total consistent even when skipped
         }
@@ -375,9 +546,9 @@ fn configure_wizard_secrets_step(
 }
 
 /// The clone-offer / sponsor-button follow-ups run only on a real
-/// (non dry-run) run that actually created a repo.
-fn followups_enabled(dry_run: bool, created: bool) -> bool {
-    !dry_run && created
+/// (non dry-run) run that actually created a repo and may prompt.
+fn followups_enabled(dry_run: bool, created: bool, yes: bool) -> bool {
+    !dry_run && created && !yes
 }
 
 pub(super) fn execute(
@@ -386,6 +557,7 @@ pub(super) fn execute(
     dry_run: bool,
     token: &str,
     passphrase: &str,
+    yes: bool,
 ) -> Result<()> {
     println!();
 
@@ -396,6 +568,9 @@ pub(super) fn execute(
 
     // 1. Create repo (empty — initial commit via Trees API below)
     let created_repo = create_wizard_repo_step(&mut progress, client, c)?;
+
+    // 1b. Watch — subscribe the owner now that the repository exists.
+    ensure_watch_step(&mut progress, client, c)?;
 
     // 2. Collect all boilerplate files for a single init commit
     let init_files = build_wizard_init_files(client, c, plan.template.as_deref())?;
@@ -411,6 +586,13 @@ pub(super) fn execute(
     // 5. Branch protection (default branch, then develop when requested)
     apply_wizard_protections_step(&mut progress, client, c, &init_files)?;
 
+    // 5b. Security features
+    apply_wizard_security_step(&mut progress, client, c, dry_run)?;
+
+    // 5c. Production environment, only when the boilerplate deploys from it.
+    let uses_production = wizard_uses_production(&init_files);
+    apply_wizard_environment_step(&progress, client, c, uses_production)?;
+
     // 6. Labels
     sync_wizard_labels_step(&mut progress, client, c)?;
 
@@ -420,8 +602,16 @@ pub(super) fn execute(
     // 8. Team access
     grant_wizard_team_access_step(&mut progress, client, c)?;
 
-    // 9. Template secrets: env → vault → prompt
-    configure_wizard_secrets_step(&mut progress, client, c, passphrase, &plan.secret_specs)?;
+    // 9. Template secrets: env → vault → prompt (vault-only under --yes)
+    configure_wizard_secrets_step(
+        &mut progress,
+        client,
+        c,
+        passphrase,
+        &plan.secret_specs,
+        yes,
+        uses_production,
+    )?;
 
     println!();
     if let Some(r) = &created_repo {
@@ -431,7 +621,7 @@ pub(super) fn execute(
     }
     println!();
 
-    if followups_enabled(dry_run, created_repo.is_some()) {
+    if followups_enabled(dry_run, created_repo.is_some(), yes) {
         offer_gitkit_clone(&c.owner, &c.name);
         offer_sponsor_button(client, &c.owner, &c.name);
     }

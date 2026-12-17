@@ -1,11 +1,17 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use inquire::{Confirm, MultiSelect, Password, Select, Text};
 
+use crate::flow::{self, Flow};
 use crate::github::{
     client::{resolve_token, GithubClient},
     repo, sponsors, teams,
 };
 use crate::templates;
+
+pub(crate) mod flags;
+pub use flags::NewFlags;
+
+pub(crate) mod license_choice;
 
 mod execution;
 use execution::execute;
@@ -24,6 +30,7 @@ const BANNER: &str = r#"
  ░░░░░░                                                                  
 "#;
 
+#[derive(Debug)]
 pub struct WizardConfig {
     pub name: String,
     pub description: String,
@@ -34,15 +41,21 @@ pub struct WizardConfig {
     pub is_org: bool,
     pub language: Option<String>,
     pub default_branch: String,
-    pub create_develop: bool,
+    pub flow: Flow,
     pub license: Option<String>,
     pub create_labels: bool,
+    pub no_signed_commits: bool,
+    pub no_watch: bool,
     pub team_access: Vec<teams::TeamAccess>,
 }
 
-pub fn run(dry_run: bool) -> Result<()> {
+pub fn run(dry_run: bool, flow_override: Option<Flow>, flags: NewFlags, yes: bool) -> Result<()> {
     println!("{BANNER}");
     println!("  Create a new GitHub repository\n");
+
+    // Fail fast — flag errors surface before the token or any API call.
+    flags::require_yes_flags(&flags, yes)?;
+    flags::parse_teams(&flags.team)?;
 
     // Fail fast — validate token before asking anything
     let (token, passphrase) = resolve_token()?;
@@ -53,19 +66,22 @@ pub fn run(dry_run: bool) -> Result<()> {
     println!("ok  ({})", user.login);
     println!();
 
-    let config = collect_config(&client, &user.login)?;
+    let config = collect_config(&client, &user.login, &flags, yes, flow_override)?;
 
-    println!();
-    let confirmed = Confirm::new("Apply these changes?")
-        .with_default(true)
-        .prompt()?;
+    // Under --yes the flags are the confirmation: never prompt.
+    if !yes {
+        println!();
+        let confirmed = Confirm::new("Apply these changes?")
+            .with_default(true)
+            .prompt()?;
 
-    if !confirmed {
-        println!("  Aborted.");
-        return Ok(());
+        if !confirmed {
+            println!("  Aborted.");
+            return Ok(());
+        }
     }
 
-    execute(&client, &config, dry_run, &token, &passphrase)
+    execute(&client, &config, dry_run, &token, &passphrase, yes)
 }
 
 fn collect_team_access(client: &GithubClient, _org: &str) -> Result<Vec<teams::TeamAccess>> {
@@ -130,87 +146,294 @@ fn validate_repo_name(
     }
 }
 
-fn collect_config(client: &GithubClient, username: &str) -> Result<WizardConfig> {
-    // Step 1 — Repository basics
-    let name = Text::new("Repository name:")
+/// A flag that is given is never asked; a missing one still prompts,
+/// unless `yes` is set (then the default applies — only `--name` and
+/// `--visibility` are required under `--yes`).
+fn resolve_flag_text(
+    flag: &Option<String>,
+    title: &str,
+    default: &str,
+    yes: bool,
+) -> Result<String> {
+    if let Some(value) = flag {
+        return Ok(value.clone());
+    }
+    if yes {
+        return Ok(default.to_string());
+    }
+    Text::new(title)
+        .with_default(default)
+        .prompt()
+        .map_err(Into::into)
+}
+
+fn resolve_flag_name(flag: &Option<String>, yes: bool) -> Result<String> {
+    if let Some(name) = flag {
+        if name.trim().is_empty() {
+            bail!("Repository name cannot be empty");
+        }
+        return Ok(name.clone());
+    }
+    if yes {
+        bail!("missing required flag --name (--yes disables prompts)");
+    }
+    Text::new("Repository name:")
         .with_validator(validate_repo_name)
-        .prompt()?;
-    let description = Text::new("Description:").with_default("").prompt()?;
-    let topics_raw = Text::new("Topics:")
+        .prompt()
+        .map_err(Into::into)
+}
+
+fn resolve_flag_topics(flag: &Option<String>, yes: bool) -> Result<Vec<String>> {
+    if let Some(raw) = flag {
+        return Ok(split_topics_flag(raw));
+    }
+    if yes {
+        return Ok(vec![]);
+    }
+    let raw = Text::new("Topics:")
         .with_default("")
         .with_help_message("comma-separated, e.g. rust,cli,tool")
         .prompt()?;
-    let topics: Vec<String> = topics_raw
-        .split(',')
+    Ok(split_topics_flag(&raw))
+}
+
+fn split_topics_flag(raw: &str) -> Vec<String> {
+    raw.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .collect();
+        .collect()
+}
 
-    // Step 2 — Visibility & ownership
-    let visibility = Select::new("Visibility:", vec!["Public", "Private"]).prompt()?;
-    let private = visibility == "Private";
+fn resolve_visibility(flag: &Option<String>, yes: bool) -> Result<bool> {
+    if let Some(visibility) = flag {
+        return match visibility.as_str() {
+            "private" => Ok(true),
+            "public" => Ok(false),
+            other => bail!("unknown visibility '{other}' (expected one of: public, private)"),
+        };
+    }
+    if yes {
+        bail!("missing required flag --visibility (--yes disables prompts)");
+    }
+    let choice = Select::new("Visibility:", vec!["Public", "Private"]).prompt()?;
+    Ok(choice == "Private")
+}
 
-    let mut owner_options = vec![username.to_string()];
+fn fetch_owner_options(client: &GithubClient, username: &str) -> Vec<String> {
+    let mut options = vec![username.to_string()];
     let orgs = repo::list_orgs(client).unwrap_or_else(|_| {
         eprintln!("  ⚠  Could not list orgs (token may need 'read:org' scope)");
         vec![]
     });
     for org in &orgs {
-        owner_options.push(org.login.clone());
+        options.push(org.login.clone());
     }
+    options
+}
 
-    let owner_selection = Select::new("Owner:", owner_options).prompt()?;
-    let (owner, is_org) = if owner_selection == username {
-        (owner_selection, false)
-    } else {
-        (owner_selection, true)
-    };
+fn resolve_owner(
+    client: &GithubClient,
+    username: &str,
+    flag: &Option<String>,
+    yes: bool,
+) -> Result<(String, bool)> {
+    let options = fetch_owner_options(client, username);
+    if let Some(owner) = flag {
+        if !options.contains(owner) {
+            bail!(
+                "unknown owner '{owner}' (expected one of: {})",
+                options.join(", ")
+            );
+        }
+        return Ok((owner.clone(), owner != username));
+    }
+    if yes {
+        return Ok((username.to_string(), false));
+    }
+    let selection = Select::new("Owner:", options).prompt()?;
+    Ok((selection.clone(), selection != username))
+}
 
-    // Step 2.5 — Team access (only for organizations)
-    let team_access = if is_org {
-        collect_team_access(client, &owner)?
-    } else {
-        vec![]
-    };
+/// Flag teams replace the team-selection prompts; without them `--yes`
+/// adds no team and a run without `--yes` still prompts. On `new` they
+/// apply only when the owner is an organisation.
+fn resolve_teams(
+    client: &GithubClient,
+    owner: &str,
+    is_org: bool,
+    flags: &NewFlags,
+    yes: bool,
+) -> Result<Vec<teams::TeamAccess>> {
+    if !flags.team.is_empty() {
+        let parsed = flags::parse_teams(&flags.team)?;
+        return Ok(if is_org { parsed } else { vec![] });
+    }
+    if yes || !is_org {
+        return Ok(vec![]);
+    }
+    collect_team_access(client, owner)
+}
 
-    // Step 3 — Language. Read the live list from the boilerplate repo so new
-    // templates appear without a new ghscaff release.
-    let mut lang_options: Vec<String> = templates::available(client);
-    lang_options.push("none".to_string());
-    let lang_choice = Select::new("Template:", lang_options)
+fn resolve_language(
+    client: &GithubClient,
+    flag: &Option<String>,
+    yes: bool,
+) -> Result<Option<String>> {
+    if let Some(template) = flag {
+        return resolve_template_flag(client, template);
+    }
+    if yes {
+        return Ok(None);
+    }
+    prompt_template(client)
+}
+
+/// Validate a `--template` value against the live boilerplate list.
+fn resolve_template_flag(client: &GithubClient, template: &str) -> Result<Option<String>> {
+    if template == "none" {
+        return Ok(None);
+    }
+    let mut available = templates::available(client);
+    if available.iter().any(|t| t == template) {
+        return Ok(Some(template.to_string()));
+    }
+    available.push("none".to_string());
+    bail!(
+        "unknown template '{template}' (expected one of: {})",
+        available.join(", ")
+    )
+}
+
+/// Ask for the template from the live boilerplate list.
+fn prompt_template(client: &GithubClient) -> Result<Option<String>> {
+    let mut options: Vec<String> = templates::available(client);
+    options.push("none".to_string());
+    let choice = Select::new("Template:", options)
         .with_help_message("Drives .gitignore, CI workflow, and boilerplate. 'none' = empty repo")
         .prompt()?;
-    let language = if lang_choice == "none" {
+    Ok(if choice == "none" { None } else { Some(choice) })
+}
+
+fn resolve_flow(flow_override: Option<Flow>, yes: bool) -> Result<Flow> {
+    if let Some(flow) = flow_override {
+        return Ok(flow);
+    }
+    if yes {
+        return Ok(Flow::Trunk);
+    }
+    flow::prompt_choice()
+}
+
+fn prompt_license_select(template: Option<&str>) -> Result<Option<String>> {
+    let lic = Select::new("License:", license_choice::LICENSE_OPTIONS.to_vec())
+        .with_starting_cursor(license_choice::default_license_index(template))
+        .prompt()?;
+    Ok(if lic == "None" {
         None
     } else {
-        Some(lang_choice)
-    };
+        Some(lic.to_string())
+    })
+}
 
-    // Step 4 — Branches
-    let default_branch = Text::new("Default branch:").with_default("main").prompt()?;
-    let create_develop = Confirm::new("Create develop branch?")
-        .with_default(true)
-        .prompt()?;
-
-    // Step 5 — Features
+fn prompt_features(template: Option<&str>) -> Result<(Option<String>, bool)> {
     let feature_items = vec!["LICENSE", "Standard labels"];
     let feature_defaults = vec![0usize, 1];
     let features = MultiSelect::new("Features:", feature_items.clone())
         .with_default(&feature_defaults)
         .with_help_message("space select  enter confirm")
         .prompt()?;
-
     let license = if features.contains(&"LICENSE") {
-        let lic = Select::new("License:", vec!["MIT", "Apache-2.0", "GPL-3.0", "None"]).prompt()?;
-        if lic == "None" {
-            None
-        } else {
-            Some(lic.to_string())
-        }
+        prompt_license_select(template)?
     } else {
         None
     };
+    Ok((license, features.contains(&"Standard labels")))
+}
+
+/// Resolve the license and labels. Under `--yes` the flags (or their
+/// defaults) decide; otherwise a given flag is never re-asked. The
+/// template selects the default: `rust` preselects the dual license,
+/// every other template (and `none`) preselects `Apache-2.0`.
+fn resolve_features(
+    flags: &NewFlags,
+    yes: bool,
+    template: Option<&str>,
+) -> Result<(Option<String>, bool)> {
+    if yes {
+        let default = license_choice::default_license(template);
+        let license = match flags.license.as_deref().unwrap_or(default) {
+            "none" => None,
+            id if flags::VALID_LICENSES.contains(&id) => Some(id.to_string()),
+            id => bail!(
+                "unknown license '{id}' (expected one of: {}, none)",
+                flags::VALID_LICENSES.join(", ")
+            ),
+        };
+        return Ok((license, !flags.no_labels));
+    }
+    if flags.license.is_none() && !flags.no_labels {
+        return prompt_features(template);
+    }
+    let license = match &flags.license {
+        Some(id) => match id.as_str() {
+            "none" => None,
+            valid if flags::VALID_LICENSES.contains(&valid) => Some(valid.to_string()),
+            id => bail!(
+                "unknown license '{id}' (expected one of: {}, none)",
+                flags::VALID_LICENSES.join(", ")
+            ),
+        },
+        None => prompt_license_select(template)?,
+    };
+    let create_labels = if flags.no_labels {
+        false
+    } else {
+        Confirm::new("Standard labels?")
+            .with_default(true)
+            .prompt()?
+    };
+    Ok((license, create_labels))
+}
+
+fn collect_config(
+    client: &GithubClient,
+    username: &str,
+    flags: &NewFlags,
+    yes: bool,
+    flow_override: Option<Flow>,
+) -> Result<WizardConfig> {
+    // Under --yes every answer comes from flags (or flag defaults): one
+    // prompt-free build, with failures before any further request.
+    if yes {
+        let flow = resolve_flow(flow_override, true)?;
+        return flags::resolve_config(client, flags, true, username, flow);
+    }
+    // Step 1 — Repository basics
+    let name = resolve_flag_name(&flags.name, yes)?;
+    let description = resolve_flag_text(&flags.description, "Description:", "", yes)?;
+    let topics = resolve_flag_topics(&flags.topics, yes)?;
+
+    // Step 2 — Visibility & ownership
+    let private = resolve_visibility(&flags.visibility, yes)?;
+    let (owner, is_org) = resolve_owner(client, username, &flags.owner, yes)?;
+
+    // Step 2.5 — Team access (only for organizations)
+    let team_access = resolve_teams(client, &owner, is_org, flags, yes)?;
+
+    // Step 3 — Language
+    let language = resolve_language(client, &flags.template, yes)?;
+
+    // Step 4 — Branches. `--flow` skips the prompt; `--yes` defaults to trunk.
+    let default_branch = if yes {
+        "main".to_string()
+    } else {
+        Text::new("Default branch:").with_default("main").prompt()?
+    };
+    let flow = resolve_flow(flow_override, yes)?;
+
+    // Step 5 — Features (the template picks the preselected license)
+    let (license, create_labels) = resolve_features(flags, yes, language.as_deref())?;
 
     Ok(WizardConfig {
         name,
@@ -221,9 +444,11 @@ fn collect_config(client: &GithubClient, username: &str) -> Result<WizardConfig>
         is_org,
         language,
         default_branch,
-        create_develop,
+        flow,
         license,
-        create_labels: features.contains(&"Standard labels"),
+        create_labels,
+        no_signed_commits: flags.no_signed_commits,
+        no_watch: flags.no_watch,
         team_access,
     })
 }
@@ -416,11 +641,12 @@ fn count_steps(c: &WizardConfig, secrets: &[templates::SecretSpec]) -> usize {
     if has_files {
         n += 1; // init commit
     }
-    if c.create_develop {
-        n += 1;
+    if c.flow == Flow::Gitflow {
+        n += 1; // create develop
         n += 1; // protect develop
     }
     n += 1; // protect main
+    n += 1; // security features
     if c.create_labels {
         n += 1;
     }
@@ -429,6 +655,9 @@ fn count_steps(c: &WizardConfig, secrets: &[templates::SecretSpec]) -> usize {
     }
     n += c.team_access.len();
     n += secrets.len();
+    if !c.no_watch {
+        n += 1; // watch subscription
+    }
     n
 }
 
@@ -464,10 +693,12 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access,
+            no_signed_commits: false,
+            no_watch: false,
         };
 
         assert_eq!(config.name, "my-repo");
@@ -489,10 +720,12 @@ mod tests {
             is_org: false,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
 
         assert!(!config.is_org);
@@ -521,10 +754,12 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access,
+            no_signed_commits: false,
+            no_watch: false,
         };
 
         // 1: create repo
@@ -535,9 +770,10 @@ mod tests {
         // 6: labels
         // 7: topics
         // 8-9: 2 teams
-        // Total: 9 (no secrets)
+        // +1: security features
+        // Total: 11 (no secrets, +1 watch)
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 9);
+        assert_eq!(steps, 11);
     }
 
     #[test]
@@ -551,18 +787,20 @@ mod tests {
             is_org: false,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
 
         // 1: create repo
         // 2: init commit
         // 3: protect main
-        // Total: 3 (no develop, no labels, no topics, no teams, no secrets)
+        // Total: 5 (no develop, no labels, no topics, no teams, no secrets, +1 watch)
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -581,10 +819,12 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("Apache-2.0".to_string()),
             create_labels: true,
             team_access,
+            no_signed_commits: false,
+            no_watch: false,
         };
 
         let secret_specs = vec![
@@ -609,9 +849,10 @@ mod tests {
         // 7: topics
         // 8: 1 team
         // 9-10: 2 secrets
-        // Total: 10
+        // +1: security features
+        // Total: 12 (+1 watch)
         let steps = count_steps(&config, &secret_specs);
-        assert_eq!(steps, 10);
+        assert_eq!(steps, 12);
     }
 
     #[test]
@@ -651,15 +892,46 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         // 1: create repo
         // 3: protect main
+        // +1: security features
+        // +1: watch
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 2);
+        assert_eq!(steps, 4);
+    }
+
+    #[test]
+    fn test_count_steps_no_watch_skips_watch() {
+        let mut config = WizardConfig {
+            name: "repo".to_string(),
+            description: "test".to_string(),
+            topics: vec![],
+            private: false,
+            owner: "user".to_string(),
+            is_org: false,
+            language: None,
+            default_branch: "main".to_string(),
+            flow: Flow::Trunk,
+            license: None,
+            create_labels: false,
+            team_access: vec![],
+            no_signed_commits: false,
+            no_watch: true,
+        };
+        // 1: create repo
+        // 3: protect main
+        // +1: security features (no watch with --no-watch)
+        let steps = count_steps(&config, &[]);
+        assert_eq!(steps, 3);
+        config.no_watch = false;
+        assert_eq!(count_steps(&config, &[]), 4);
     }
 
     #[test]
@@ -673,17 +945,20 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         // 1: create repo
         // 3: create develop
         // 4: protect develop
         // 5: protect main
+        // +1: security features
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 4);
+        assert_eq!(steps, 6);
     }
 
     #[test]
@@ -697,13 +972,15 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: true,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -717,13 +994,15 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -737,10 +1016,12 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         let secrets = vec![templates::SecretSpec {
             name: "KEY".to_string(),
@@ -748,7 +1029,7 @@ mod tests {
             required: true,
         }];
         let steps = count_steps(&config, &secrets);
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 5);
     }
 
     #[test]
@@ -762,7 +1043,7 @@ mod tests {
             is_org: true,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: (0..5)
@@ -771,9 +1052,11 @@ mod tests {
                     permission: "push".to_string(),
                 })
                 .collect(),
+            no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        assert_eq!(steps, 7);
+        assert_eq!(steps, 9);
     }
 
     #[test]
@@ -787,10 +1070,12 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         let secrets: Vec<templates::SecretSpec> = (0..3)
             .map(|i| templates::SecretSpec {
@@ -800,7 +1085,7 @@ mod tests {
             })
             .collect();
         let steps = count_steps(&config, &secrets);
-        assert_eq!(steps, 5);
+        assert_eq!(steps, 7);
     }
 
     #[test]
@@ -819,6 +1104,38 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_features_yes_defaults_follow_the_template() {
+        let flags = NewFlags::default();
+        let (rust_license, _) = resolve_features(&flags, true, Some("rust")).unwrap();
+        assert_eq!(rust_license, Some("MIT OR Apache-2.0".to_string()));
+        for template in [None, Some("none"), Some("python-module")] {
+            let (license, _) = resolve_features(&flags, true, template).unwrap();
+            assert_eq!(
+                license,
+                Some("Apache-2.0".to_string()),
+                "template {template:?} defaults to Apache-2.0"
+            );
+        }
+    }
+
+    #[test]
+    fn test_resolve_features_yes_accepts_explicit_licenses() {
+        for id in ["MIT OR Apache-2.0", "MIT", "Apache-2.0", "GPL-3.0"] {
+            let flags = NewFlags {
+                license: Some(id.to_string()),
+                ..NewFlags::default()
+            };
+            let (license, _) = resolve_features(&flags, true, Some("rust")).unwrap();
+            assert_eq!(license, Some(id.to_string()));
+        }
+        let flags = NewFlags {
+            license: Some("WTFPL".to_string()),
+            ..NewFlags::default()
+        };
+        assert!(resolve_features(&flags, true, Some("rust")).is_err());
+    }
+
+    #[test]
     fn test_wizard_config_clone() {
         let config = WizardConfig {
             name: "repo".to_string(),
@@ -829,13 +1146,15 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "develop".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access: vec![teams::TeamAccess {
                 team_slug: "t".to_string(),
                 permission: "push".to_string(),
             }],
+            no_signed_commits: false,
+            no_watch: false,
         };
         assert_eq!(config.name, "repo");
         assert_eq!(config.description, "test");
@@ -845,7 +1164,7 @@ mod tests {
         assert!(config.is_org);
         assert_eq!(config.language, Some("rust".to_string()));
         assert_eq!(config.default_branch, "develop");
-        assert!(config.create_develop);
+        assert_eq!(config.flow, Flow::Gitflow);
         assert_eq!(config.license, Some("MIT".to_string()));
         assert!(config.create_labels);
         assert_eq!(config.team_access.len(), 1);
@@ -862,17 +1181,19 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: String::new(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         assert!(config.name.is_empty());
         assert!(config.topics.is_empty());
         assert!(!config.private);
         assert!(!config.is_org);
         assert!(config.language.is_none());
-        assert!(!config.create_develop);
+        assert_eq!(config.flow, Flow::Trunk);
         assert!(config.license.is_none());
         assert!(!config.create_labels);
         assert!(config.team_access.is_empty());
@@ -889,14 +1210,16 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: None,
             create_labels: false,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         let steps = count_steps(&config, &[]);
-        // create repo + create develop + protect develop + protect main = 4
-        assert_eq!(steps, 4);
+        // create repo + create develop + protect develop + protect main + security + watch = 6
+        assert_eq!(steps, 6);
     }
 
     #[test]
@@ -910,10 +1233,12 @@ mod tests {
             is_org: false,
             language: None,
             default_branch: "main".to_string(),
-            create_develop: false,
+            flow: Flow::Trunk,
             license: None,
             create_labels: true,
             team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
         };
         let secrets = vec![templates::SecretSpec {
             name: "K".to_string(),
@@ -921,8 +1246,8 @@ mod tests {
             required: true,
         }];
         let steps = count_steps(&config, &secrets);
-        // create repo + protect main + labels + topics + secret = 5
-        assert_eq!(steps, 5);
+        // create repo + protect main + security + labels + topics + secret + watch = 7
+        assert_eq!(steps, 7);
     }
 
     #[test]
@@ -936,7 +1261,7 @@ mod tests {
             is_org: true,
             language: Some("rust".to_string()),
             default_branch: "main".to_string(),
-            create_develop: true,
+            flow: Flow::Gitflow,
             license: Some("MIT".to_string()),
             create_labels: true,
             team_access: (0..3)
@@ -945,6 +1270,8 @@ mod tests {
                     permission: "push".to_string(),
                 })
                 .collect(),
+            no_signed_commits: false,
+            no_watch: false,
         };
         let secrets = vec![
             templates::SecretSpec {
@@ -960,8 +1287,34 @@ mod tests {
         ];
         let steps = count_steps(&config, &secrets);
         // create repo + init commit + create develop + protect develop + protect main
-        // + labels + topics + 3 teams + 2 secrets = 12
-        assert_eq!(steps, 12);
+        // + security + labels + topics + 3 teams + 2 secrets + watch = 14
+        assert_eq!(steps, 14);
+    }
+
+    #[test]
+    fn test_count_steps_trunk_counts_two_fewer_than_gitflow() {
+        let base = || WizardConfig {
+            name: "repo".to_string(),
+            description: "test".to_string(),
+            topics: vec![],
+            private: false,
+            owner: "user".to_string(),
+            is_org: false,
+            language: None,
+            default_branch: "main".to_string(),
+            flow: Flow::Trunk,
+            license: None,
+            create_labels: false,
+            team_access: vec![],
+            no_signed_commits: false,
+            no_watch: false,
+        };
+        let mut gitflow = base();
+        gitflow.flow = Flow::Gitflow;
+        // create repo + create develop + protect develop + protect main + security + watch = 6;
+        // trunk drops the two develop steps, leaving 4.
+        assert_eq!(count_steps(&gitflow, &[]), 6);
+        assert_eq!(count_steps(&base(), &[]), 4);
     }
 
     #[test]
