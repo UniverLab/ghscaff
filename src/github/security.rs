@@ -130,7 +130,7 @@ pub fn enable_automated_security_fixes(
 ) -> Result<()> {
     client.put_no_response(
         &format!("/repos/{owner}/{repo}/automated-security-fixes"),
-        &serde_json::json!({"enabled": true}),
+        &serde_json::json!({}),
     )
 }
 
@@ -519,7 +519,7 @@ pub fn ensure_all(client: &GithubClient, owner: &str, repo: &str, dry_run: bool)
     }
     let pending = pending_features(&read.state, public, &languages);
     let find = |name: &str| pending.iter().find(|f| f.name == name).unwrap();
-    for f in &pending {
+    for f in pending.iter().filter(|f| is_read(&read.unread, f.name)) {
         if let Some(reason) = f.skip_reason {
             print_skip(f.name, reason, false);
         }
@@ -580,6 +580,23 @@ mod tests {
             ),
             _ => (200, r#"{}"#.to_string()),
         }
+    }
+
+    #[test]
+    fn automated_security_fixes_sends_no_keys() {
+        let (url, log) = crate::github::test_utils::start_body_recording_mock_server(|_, _, _| {
+            (200, "{}".to_string())
+        });
+        enable_automated_security_fixes(&mock_client(&url), "o", "r").unwrap();
+        let calls = log.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![(
+                "PUT".to_string(),
+                "/repos/o/r/automated-security-fixes".to_string(),
+                "{}".to_string()
+            )]
+        );
     }
 
     #[test]
