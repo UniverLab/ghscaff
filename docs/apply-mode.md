@@ -71,10 +71,14 @@ only when it is currently off:
   `Kotlin`, `JavaScript`, `TypeScript`, `Python`, `Ruby`, `Swift`, `Rust`;
   otherwise skipped with `ℹ code scanning skipped (no supported language)`).
 
-A refused enable never stops the run: a `403` or `422` prints
-`⚠ <feature> skipped (<status>)` and the step continues. With
-`--dry-run` nothing is enabled; the preview lists the features that
-would be enabled instead.
+A refusal never stops the run: when a feature answers `403` or `422`
+while it is read or enabled, the run prints one warning with its name
+and the reason GitHub gave — `⚠ <feature> skipped (<status>:
+<reason>)` — and goes on with the next feature and the next step, so
+features the repository accepts are still enabled. Anything else (no
+network, an invalid token) still stops the run. With `--dry-run`
+nothing is enabled; the preview lists the features that would be
+enabled instead.
 
 ## Branch flow
 
@@ -96,7 +100,9 @@ ghscaff doctor owner/repo
 
 `doctor` also prints a **Repository hygiene** section listing every
 applicable security feature that is off
-(`⚠ <feature> is off (ghscaff apply enables it)`), plus two
+(`⚠ <feature> is off (ghscaff apply enables it)`), plus one line per
+feature it could not check (`⚠ could not check <feature> (<status>:
+<reason>)`), plus two
 signed-commit checks: `⚠ signed commits are not required on <branch>
 (ghscaff apply enables it)` when the default branch has no signature
 requirement, and an account check — `⚠ no SSH signing key is
@@ -114,9 +120,10 @@ reviewer`, `⚠ production environment accepts branches other than main`,
 and one `⚠ deploy secret <NAME> is repository-level; move it into the
 production environment` per deploy secret stored on the repo instead of
 in the environment.
-When nothing is off it prints `✓ No hygiene issues found.`. Hygiene
-findings never change the exit code: `doctor` still exits non-zero
-only when a required status check can never be satisfied.
+It prints `✓ No hygiene issues found.` only when every check ran and
+passed. Hygiene findings never change the exit code: `doctor` still
+exits non-zero only when a required status check can never be
+satisfied.
 
 ## Previewing
 

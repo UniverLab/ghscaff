@@ -911,6 +911,56 @@ fn execute_runs_end_to_end_against_mock() {
     ));
 }
 
+#[test]
+fn wizard_security_step_survives_forbidden_code_scanning() {
+    let (url, log) = start_recording_mock_server(|method, path| {
+        if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+            return (
+                403,
+                r#"{"message":"Code scanning is not enabled for this repository"}"#.to_string(),
+            );
+        }
+        if method == "GET" && path == "/repos/owner/repo" {
+            return (200, repo_json());
+        }
+        if method == "GET" && path.ends_with("/languages") {
+            return (200, r#"{"Rust":10}"#.to_string());
+        }
+        if method == "GET"
+            && (path.ends_with("/vulnerability-alerts")
+                || path.ends_with("/automated-security-fixes"))
+        {
+            return not_found();
+        }
+        if method == "PUT" {
+            return (204, String::new());
+        }
+        if method == "PATCH" {
+            return (200, "{}".to_string());
+        }
+        not_found()
+    });
+    let client = mock_client(&url);
+    let mut counter = StepCounter::new(8, false);
+    apply_wizard_security_step(&mut counter, &client, &minimal_config(), false).unwrap();
+    let calls = snapshot(&log);
+    assert!(
+        has_call(&log, "PUT", "/repos/owner/repo/vulnerability-alerts"),
+        "refused code scanning must not stop the other enables: {calls:?}"
+    );
+    assert!(has_call(
+        &log,
+        "PUT",
+        "/repos/owner/repo/automated-security-fixes"
+    ));
+    assert!(
+        !calls
+            .iter()
+            .any(|(m, p)| m == "PATCH" && p.contains("code-scanning")),
+        "a refused feature must never be enabled: {calls:?}"
+    );
+}
+
 // ── warn_if_rust_without_license ───────────────────────────────────
 
 fn config_with(language: Option<&str>, license: Option<&str>) -> WizardConfig {

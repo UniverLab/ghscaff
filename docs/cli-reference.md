@@ -68,7 +68,9 @@ a missing one still prompts, unless `--yes` is set (then `--name` and
 `ghscaff doctor` first verifies required status checks (as before), then
 prints a **Repository hygiene** section: one `⚠ <feature> is off (ghscaff
 apply enables it)` line per applicable security feature that is off (see
-[Security](apply-mode.md#security)), plus the signed-commit checks — a
+[Security](apply-mode.md#security)), plus one `⚠ could not check
+<feature> (<status>: <reason>)` line per feature that could not be
+checked, plus the signed-commit checks — a
 warning when the default branch does not require signed commits, and an
 account warning when no SSH signing key is registered (or the token
 lacks the `admin:ssh_signing_key` scope to list them) — plus a watch

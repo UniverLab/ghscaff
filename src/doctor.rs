@@ -679,6 +679,31 @@ mod tests {
         run_doctor_with_client(&client, "o", "r", "main").unwrap();
     }
 
+    #[test]
+    fn hygiene_section_reports_unreadable_code_scanning() {
+        let (url, _) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+                return (
+                    403,
+                    r#"{"message":"Code scanning is not enabled for this repository"}"#.to_string(),
+                );
+            }
+            security_all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let lines = hygiene_section_lines(&client, "o", "r", "main");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("could not check code scanning")),
+            "got {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("No hygiene issues found")),
+            "got {lines:?}"
+        );
+    }
+
     fn signing_lines_handler(
         signing_enabled: bool,
         keys_status: u16,

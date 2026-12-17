@@ -14,15 +14,30 @@ pub(crate) struct Finding {
 
 fn off_findings(
     state: &crate::github::security::SecurityState,
+    unread: &[crate::github::security::UnreadFeature],
     public: bool,
     languages: &[String],
 ) -> Vec<Finding> {
     crate::github::security::pending_features(state, public, languages)
         .into_iter()
-        .filter(|f| f.skip_reason.is_none() && !f.enabled)
+        .filter(|f| {
+            f.skip_reason.is_none() && !f.enabled && !unread.iter().any(|u| u.name == f.name)
+        })
         .map(|f| Finding {
             level: Level::Warn,
             message: format!("{} is off (ghscaff apply enables it)", f.name),
+        })
+        .collect()
+}
+
+/// One `Warn` per feature that could not be checked: its name, the
+/// status GitHub answered, and the reason GitHub gave.
+fn unread_findings(unread: &[crate::github::security::UnreadFeature]) -> Vec<Finding> {
+    unread
+        .iter()
+        .map(|u| Finding {
+            level: Level::Warn,
+            message: format!("could not check {} ({}: {})", u.name, u.status, u.reason),
         })
         .collect()
 }
@@ -157,27 +172,46 @@ fn production_findings(client: &GithubClient, owner: &str, repo: &str) -> Vec<Fi
 }
 
 /// First hygiene checks: one `Warn` per applicable-but-off security
-/// feature, plus the signed-commit checks. Never fails: unreadable state
-/// yields no findings so hygiene can never change the exit code.
+/// feature, one `Warn` per feature that could not be checked, plus the
+/// signed-commit checks. Never fails: unreadable state yields a `Warn`
+/// naming it instead of silence, so hygiene can never change the exit
+/// code yet "No hygiene issues found" only prints when every check ran
+/// and passed.
 pub(crate) fn run_hygiene_checks(
     client: &GithubClient,
     owner: &str,
     repo: &str,
     branch: &str,
 ) -> Vec<Finding> {
-    let state = match crate::github::security::security_state(client, owner, repo) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
+    let read = match crate::github::security::security_state(client, owner, repo) {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![Finding {
+                level: Level::Warn,
+                message: format!("could not check security features ({e:#})"),
+            }];
+        }
     };
     let public = match crate::github::security::repo_is_public(client, owner, repo) {
         Ok(p) => p,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            return vec![Finding {
+                level: Level::Warn,
+                message: format!("could not check repository visibility ({e:#})"),
+            }];
+        }
     };
     let languages = match crate::github::security::repo_languages(client, owner, repo) {
         Ok(l) => l,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            return vec![Finding {
+                level: Level::Warn,
+                message: format!("could not check repository languages ({e:#})"),
+            }];
+        }
     };
-    let mut findings = off_findings(&state, public, &languages);
+    let mut findings = off_findings(&read.state, &read.unread, public, &languages);
+    findings.extend(unread_findings(&read.unread));
     findings.extend(signed_commits_finding(client, owner, repo, branch));
     findings.extend(signing_key_finding(client));
     findings.extend(watch_finding(client, owner, repo));
@@ -595,6 +629,33 @@ mod tests {
         STANDARD.encode(
             b"jobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: staging\n    steps: []\n",
         )
+    }
+
+    #[test]
+    fn hygiene_reports_unreadable_code_scanning_instead_of_silence() {
+        let (url, _log) = start_recording_mock_server(|method, path| {
+            if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+                return (
+                    403,
+                    r#"{"message":"Code scanning is not enabled for this repository"}"#.to_string(),
+                );
+            }
+            all_off_handler(method, path)
+        });
+        let client = mock_client(&url);
+        let findings = run_hygiene_checks(&client, "o", "r", "main");
+        assert!(
+            findings.iter().any(|f| f.level == Level::Warn
+                && f.message.contains("could not check code scanning")
+                && f.message.contains("403")),
+            "missing could-not-check warning: {findings:?}"
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.message.contains("No hygiene issues found")),
+            "unreadable state must not report silence: {findings:?}"
+        );
     }
 
     #[test]

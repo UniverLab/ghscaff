@@ -787,6 +787,44 @@ fn apply_confirmed_aborts_when_declined() {
 }
 
 #[test]
+fn apply_confirmed_with_forbidden_code_scanning_still_creates_develop() {
+    let (url, log) = start_recording_mock_server(|method, path| {
+        if method == "GET" && path.ends_with("/code-scanning/default-setup") {
+            return (
+                403,
+                r#"{"message":"Code scanning is not enabled for this repository"}"#.to_string(),
+            );
+        }
+        if method == "POST" && path.contains("/git/refs") {
+            return (201, r#"{"ref":"refs/heads/develop"}"#.to_string());
+        }
+        full_apply_handler(method, path)
+    });
+    let target = target_for(&url);
+    apply_confirmed(
+        &target,
+        &ctx_without_develop(),
+        &[],
+        true,
+        Flow::Gitflow,
+        false,
+        false,
+    )
+    .unwrap();
+    let calls = snapshot(&log);
+    assert!(
+        has_call(&log, "POST", "/repos/owner/repo/git/refs"),
+        "develop must still be created when code scanning is refused: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(m, p)| m == "PATCH" && p.contains("code-scanning")),
+        "a refused feature must never be enabled: {calls:?}"
+    );
+}
+
+#[test]
 fn apply_confirmed_propagates_step_error() {
     let (url, log) =
         start_recording_mock_server(|_, _| (500, r#"{"message":"Server Error"}"#.to_string()));
