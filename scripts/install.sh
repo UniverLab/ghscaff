@@ -1,6 +1,6 @@
 #!/bin/sh
 # install.sh — download and install ghscaff from GitHub Releases
-# Usage: curl -fsSL https://raw.githubusercontent.com/UniverLab/ghscaff/main/scripts/install.sh | sh
+# Usage: curl -fsSL https://install.univerlab.org/ghscaff | sh
 set -eu
 
 REPO="UniverLab/ghscaff"

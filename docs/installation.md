@@ -11,23 +11,25 @@ order: 2
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/ghscaff/main/scripts/install.sh | sh
+curl -fsSL https://install.univerlab.org/ghscaff | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/UniverLab/ghscaff/main/scripts/install.ps1 | iex
+irm https://install.univerlab.org/ghscaff.ps1 | iex
 ```
+
+Both addresses redirect to the install scripts in [this repository](https://github.com/UniverLab/ghscaff/tree/main/scripts).
 
 No Rust toolchain required. The installer accepts environment variables:
 
 ```bash
 # Pin a specific version
-VERSION=0.1.0 curl -fsSL https://raw.githubusercontent.com/UniverLab/ghscaff/main/scripts/install.sh | sh
+curl -fsSL https://install.univerlab.org/ghscaff | VERSION=0.1.0 sh
 
 # Install to a custom directory
-INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/UniverLab/ghscaff/main/scripts/install.sh | sh
+curl -fsSL https://install.univerlab.org/ghscaff | INSTALL_DIR=/usr/local/bin sh
 ```
 
 ## Via cargo
